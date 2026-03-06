@@ -1,0 +1,1033 @@
+{% extends "base.html" %}
+{% block title %}UPI Expense Intelligence – Dashboard{% endblock %}
+
+{% block body %}
+<div class="page">
+
+  <!-- ── Topbar ──────────────────────────────────────────────────────────────── -->
+  <div class="topbar">
+    <div>
+      <h1>Your Financial Report</h1>
+      <div class="sub">{{ data.transaction_count }} transactions · {{ categories | length }} categories</div>
+    </div>
+    <a href="/" class="btn-ghost">↩ New statement</a>
+  </div>
+
+  <!-- ── Transfer loop alert ──────────────────────────────────────────────── -->
+  {% if transfer_info.has_transfers %}
+  <div class="alert-strip" style="margin-bottom:1rem;">
+    <span>
+      <strong style="color:var(--text)">{{ transfer_info.transfer_pairs }} internal transfer{{ 's' if transfer_info.transfer_pairs != 1 }}
+      (₹{{ "{:,.0f}".format(transfer_info.total_transfer_amount) }})</strong>
+      detected and excluded from your income &amp; expense totals — these are just money moving between your own accounts.
+    </span>
+  </div>
+  {% endif %}
+
+  <!-- ── KPI strip ─────────────────────────────────────────────────────────── -->
+  <div class="kpi-strip">
+
+    <div class="kpi-tile" data-tooltip="Total credits averaged per month over the statement period.">
+      <div class="kpi-label">Monthly Income</div>
+      <div class="kpi-value green">₹{{ "{:,.0f}".format(hs.monthly_income) }}</div>
+      <div class="kpi-hint">Avg monthly credits</div>
+    </div>
+
+    <div class="kpi-tile" data-tooltip="Total debits averaged per month over the statement period.">
+      <div class="kpi-label">Monthly Spend</div>
+      <div class="kpi-value">₹{{ "{:,.0f}".format(hs.monthly_expense) }}</div>
+      <div class="kpi-hint">Avg monthly debits</div>
+    </div>
+
+    <div class="kpi-tile" data-tooltip="Income minus expenses ÷ income. Target: 20%+. Below 10% is a warning sign.">
+      <div class="kpi-label">Savings Rate</div>
+      <div class="kpi-value {% if hs.savings_rate >= 20 %}green{% elif hs.savings_rate < 10 %}red{% else %}yellow{% endif %}">
+        {{ hs.savings_rate }}%
+      </div>
+      <div class="kpi-hint">{% if hs.savings_rate >= 20 %}On track{% elif hs.savings_rate < 10 %}Below target{% else %}Near target{% endif %} · target 20%+</div>
+    </div>
+
+    <div class="kpi-tile" data-tooltip="Estimated monthly cost of all recurring subscriptions. Healthy = below 15% of income.">
+      <div class="kpi-label">Subscriptions / mo</div>
+      <div class="kpi-value {% if subs.summary.alert %}red{% elif subs.summary.income_percentage > 10 %}yellow{% endif %}">
+        ₹{{ "{:,.0f}".format(subs.summary.estimated_monthly_cost) }}
+      </div>
+      <div class="kpi-hint">{{ subs.summary.total_subscriptions }} active · {{ subs.summary.income_percentage }}% of income</div>
+    </div>
+
+    <div class="kpi-tile" data-tooltip="Discretionary spend after 10 PM. Note: CSV exports without transaction times default to 12:00 AM and can inflate this figure.">
+      <div class="kpi-label">Late-night spend</div>
+      <div class="kpi-value {% if impulse.late_night_pct > 20 %}red{% elif impulse.late_night_pct > 10 %}yellow{% endif %}">
+        {{ impulse.late_night_pct }}%
+      </div>
+      <div class="kpi-hint">{{ impulse.late_night_count }} orders after 10 PM</div>
+    </div>
+
+    <div class="kpi-tile" data-tooltip="0–100 score across 6 dimensions: savings, impulse control, subscriptions, consistency, balance, debt. A=85+ · B=70+ · C=55+ · D=40+ · F&lt;40">
+      <div class="kpi-label">Health Score</div>
+      <div class="kpi-value" style="color:{{ grade_color }}">
+        {{ hs.score }}<span style="font-size:.75rem; font-weight:500; color:var(--muted);"> /100</span>
+      </div>
+      <div class="kpi-hint" style="color:{{ grade_color }}; font-weight:600;">Grade {{ hs.grade }}</div>
+    </div>
+
+  </div><!-- /kpi-strip -->
+
+  <!-- ── MoM delta strip ───────────────────────────────────────────────────── -->
+  {% if mom.available %}
+  <div class="mom-strip">
+    <div class="mom-header">
+      <span class="section-label" style="margin:0;">Month-over-Month</span>
+      <span style="font-size:.72rem; color:var(--muted);">
+        {{ mom.last_month[5:] }} → {{ mom.this_month[5:] }} &nbsp;·&nbsp;
+        Total: <strong style="color:{% if mom.total_delta_pct > 0 %}var(--red){% elif mom.total_delta_pct < 0 %}var(--green){% else %}var(--muted){% endif %}">
+          {{ '+' if mom.total_delta_pct > 0 else '' }}{{ mom.total_delta_pct }}%
+        </strong>
+      </span>
+    </div>
+    <div class="mom-tiles">
+      {% for row in mom.categories[:8] %}
+      <div class="mom-tile" data-tooltip="{{ row.category }}: ₹{{ '{:,.0f}'.format(row.last) }} → ₹{{ '{:,.0f}'.format(row.this) }}">
+        <div class="mom-cat">{{ row.category }}</div>
+        <div class="mom-delta {% if row.direction == 'up' %}red{% elif row.direction == 'down' %}green{% endif %}">
+          {{ '+' if row.direction == 'up' else ('−' if row.direction == 'down' else '') }}{{ row.delta_pct | abs }}%
+          {{ '↑' if row.direction == 'up' else ('↓' if row.direction == 'down' else '→') }}
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+  </div>
+  {% endif %}
+
+  <div class="grid-2">
+
+    <!-- ══ LEFT COLUMN ════════════════════════════════════════════════════════ -->
+    <div class="col">
+
+      <!-- ── Financial Health Score card ─────────────────────────────────── -->
+      <div class="card">
+        <h2>Financial Health Score</h2>
+
+        <!-- Ring + stat tiles -->
+        <div class="score-wrap">
+          <div class="score-ring-container">
+            <svg id="score-svg" viewBox="0 0 130 130">
+              <circle cx="65" cy="65" r="54" fill="none" stroke="var(--surface3)" stroke-width="10"/>
+              <circle class="ring-progress" cx="65" cy="65" r="54" fill="none"
+                      stroke="{{ grade_color }}" stroke-width="10"
+                      stroke-linecap="round" transform="rotate(-90 65 65)"/>
+            </svg>
+            <div class="score-ring-label">
+              <span class="score-number">{{ hs.score }}</span>
+              <span class="score-grade" style="color:{{ grade_color }}">Grade {{ hs.grade }}</span>
+            </div>
+          </div>
+          <div class="score-stats">
+            {% set net = hs.monthly_income - hs.monthly_expense %}
+            <div class="stat-tile">
+              <div class="label">Monthly Income</div>
+              <div class="value green">₹{{ "{:,.0f}".format(hs.monthly_income) }}</div>
+            </div>
+            <div class="stat-tile">
+              <div class="label">Monthly Spend</div>
+              <div class="value">₹{{ "{:,.0f}".format(hs.monthly_expense) }}</div>
+            </div>
+            <div class="stat-tile">
+              <div class="label">Savings Rate</div>
+              <div class="value {% if hs.savings_rate >= 20 %}green{% elif hs.savings_rate < 10 %}red{% endif %}">{{ hs.savings_rate }}%</div>
+            </div>
+            <div class="stat-tile">
+              <div class="label">Net / Month</div>
+              <div class="value {% if net >= 0 %}green{% else %}red{% endif %}">₹{{ "{:,.0f}".format(net) }}</div>
+            </div>
+            {% if hs.income_reliability and hs.income_reliability.label != "Insufficient data" %}
+            <div class="stat-tile" style="grid-column:1/-1;" data-tooltip="{{ hs.income_reliability.description }}">
+              <div class="label">Income Reliability</div>
+              <div class="value {% if hs.income_reliability.cv < 10 %}green{% elif hs.income_reliability.cv < 25 %}yellow{% else %}red{% endif %}">
+                {{ hs.income_reliability.label }}
+                <span style="font-size:.72rem; font-weight:400; color:var(--muted);">(CV {{ hs.income_reliability.cv }}%)</span>
+              </div>
+            </div>
+            {% endif %}
+          </div>
+        </div>
+
+        <!-- Score breakdown -->
+        {% set dim_tips = {
+          "Savings Rate":         "30 pts — saving 30%+ = full marks. Below 10% = F on this dimension.",
+          "Subscription Control": "15 pts — recurring costs below 10% of income = full marks. Above 30% = 0.",
+          "Impulse Control":      "20 pts — measured as anomaly rate per month, so long statements aren't penalised.",
+          "Spending Consistency": "15 pts — CV below 10% = full marks. High variance often means unplanned big buys.",
+          "Category Balance":     "10 pts — full marks if no single category exceeds 40% of total spend.",
+          "Debt Signal":          "10 pts — EMI/loans below 15% of income = healthy. Above 30% = financial stress."
+        } %}
+
+        <details class="score-details" open>
+          <summary class="score-details-summary">Score breakdown <span class="badge badge-muted" style="margin-left:.4rem;">{{ hs.score }}/100 · {{ hs.grade }}</span></summary>
+          <div style="margin-top:.75rem;">
+          {% for dim in hs.dimensions %}
+          <div class="dim-bar-row">
+            <div class="dim-header">
+              <span class="dim-name" data-tooltip="{{ dim_tips.get(dim.name, '') }}">
+                {{ dim_icons.get(dim.name, "") }} {{ dim.name }}
+                <span class="info-icon">?</span>
+              </span>
+              <div class="dim-score-label">
+                <span style="font-size:.77rem; color:var(--text-2);">{{ dim.score }}/{{ dim.max }}</span>
+                <span class="badge badge-{{ 'green' if dim.grade == 'A' else 'blue' if dim.grade == 'B' else 'yellow' if dim.grade == 'C' else 'red' }}" style="font-size:.6rem;">{{ dim.grade }}</span>
+              </div>
+            </div>
+            <div class="dim-track">
+              <div class="dim-fill" style="width:{{ dim.pct }}%; background:{{ grade_colors.get(dim.grade, '#8b909a') }};"></div>
+            </div>
+            <div class="dim-insight">{{ dim.insight.split(".")[0] }}.</div>
+          </div>
+          {% endfor %}
+          </div>
+        </details>
+
+        <div class="mt2">
+          <div class="section-label">Recommendations</div>
+          <ul class="rec-list">
+            {% for rec in hs.recommendations %}<li>{{ rec }}</li>{% endfor %}
+          </ul>
+        </div>
+      </div>
+
+      <!-- ── Impulse Spend Detection ─────────────────────────────────────── -->
+      <div class="card">
+        <div class="flex-between" style="margin-bottom:.75rem;">
+          <h2 style="margin:0;" data-tooltip="Transactions flagged as potentially impulsive: late-night (after 10 PM), weekend spending bursts, or repeat charges within 24 h. CSVs without times default to 12:00 AM and can inflate this.">
+            Impulse Spend
+            <span class="info-icon">?</span>
+          </h2>
+          {% if impulse.late_night_pct > 20 %}
+          <span class="badge badge-red">High Impulse</span>
+          {% elif impulse.late_night_pct > 10 %}
+          <span class="badge badge-yellow">Moderate</span>
+          {% else %}
+          <span class="badge badge-green">Controlled</span>
+          {% endif %}
+        </div>
+
+        <div class="summary-tiles">
+          <div class="summary-tile">
+            <div class="label">Late-night spend</div>
+            <div class="value {% if impulse.late_night_pct > 20 %}red{% elif impulse.late_night_pct > 10 %}yellow{% endif %}">
+              ₹{{ "{:,.0f}".format(impulse.late_night_spend) }}
+            </div>
+          </div>
+          <div class="summary-tile">
+            <div class="label">% of discretionary</div>
+            <div class="value {% if impulse.late_night_pct > 20 %}red{% elif impulse.late_night_pct > 10 %}yellow{% endif %}">
+              {{ impulse.late_night_pct }}%
+            </div>
+          </div>
+          <div class="summary-tile">
+            <div class="label">Flagged orders</div>
+            <div class="value">{{ impulse.late_night_count }}</div>
+          </div>
+        </div>
+
+        {% if impulse.late_night_pct > 20 %}
+        <div class="alert-strip warn" style="margin-top:.65rem; margin-bottom:.85rem;">
+          <span>Try a 30-second pause rule before confirming any late-night purchase.</span>
+        </div>
+        {% endif %}
+
+        {% if impulse.top_impulse %}
+        <div class="section-label" style="margin-top:.75rem;">Top flagged transactions</div>
+        {% for txn in impulse.top_impulse %}
+        <div class="impulse-row">
+          <div class="impulse-icon">
+            {% if "late_night" in txn.anomaly_types %}🌙{% elif "weekend_spike" in txn.anomaly_types %}📅{% else %}⚡{% endif %}
+          </div>
+          <div class="impulse-main">
+            <div class="impulse-merchant">{{ txn.merchant }}</div>
+            <div class="impulse-meta">
+              {{ txn.date }} · {{ txn.day }}
+              {% if txn.time == "12:00 AM" %}
+              · <span style="font-style:italic;">no time in CSV</span>
+              {% else %}
+              · {{ txn.time }}
+              {% endif %}
+            </div>
+          </div>
+          <div class="impulse-amount">₹{{ "{:,.0f}".format(txn.amount) }}</div>
+        </div>
+        {% endfor %}
+        {% else %}
+        <p class="empty">No impulsive patterns detected.</p>
+        {% endif %}
+      </div>
+
+      <!-- ── Subscriptions ─────────────────────────────────────────────── -->
+      <div class="card">
+        <div class="flex-between" style="margin-bottom:.75rem;">
+          <h2 style="margin:0;" data-tooltip="Recurring charges detected by billing regularity. Target: below 15% of monthly income. Price creep = when a service quietly raised its price.">
+            Subscriptions
+            <span class="info-icon">?</span>
+          </h2>
+          {% if subs.summary.alert %}
+          <span class="badge badge-red">Creep Alert</span>
+          {% else %}
+          <span class="badge badge-green">Under control</span>
+          {% endif %}
+        </div>
+
+        <div class="summary-tiles">
+          <div class="summary-tile">
+            <div class="label">Active</div>
+            <div class="value">{{ subs.summary.total_subscriptions }}</div>
+          </div>
+          <div class="summary-tile">
+            <div class="label">Monthly cost</div>
+            <div class="value {% if subs.summary.alert %}red{% elif subs.summary.income_percentage > 10 %}yellow{% endif %}">₹{{ "{:,.0f}".format(subs.summary.estimated_monthly_cost) }}</div>
+          </div>
+          <div class="summary-tile">
+            <div class="label">% of income</div>
+            <div class="value {% if subs.summary.income_percentage > 15 %}red{% elif subs.summary.income_percentage > 10 %}yellow{% endif %}">{{ subs.summary.income_percentage }}%</div>
+          </div>
+        </div>
+
+        {% if subs.summary.new_subscriptions %}
+        <div class="alert-strip" style="margin-top:.65rem; margin-bottom:.5rem;">
+          <span>New in last 60 days: <strong style="color:var(--text)">{{ subs.summary.new_subscriptions | join(", ") }}</strong></span>
+        </div>
+        {% endif %}
+        {% if subs.summary.price_increases %}
+        <div class="alert-strip warn" style="margin-bottom:.5rem;">
+          <span>Price increases: {% for p in subs.summary.price_increases %}<strong style="color:var(--text)">{{ p.merchant }} (+{{ p.increase_pct }}%)</strong>{% if not loop.last %}, {% endif %}{% endfor %}</span>
+        </div>
+        {% endif %}
+
+        {% if subs.list %}
+        <table class="sub-table" style="margin-top:.5rem;">
+          <thead>
+            <tr>
+              <th>Service</th>
+              <th>Billing</th>
+              <th style="text-align:right;">Avg charge</th>
+              <th style="text-align:right;">Next due</th>
+            </tr>
+          </thead>
+          <tbody>
+          {% for s in subs.list %}
+          <tr>
+            <td>
+              <div style="display:flex; align-items:center; gap:.35rem; flex-wrap:wrap;">
+                <span style="font-weight:600; color:var(--text);">{{ s.merchant }}</span>
+                {% if s.is_new %}<span class="badge badge-purple" style="font-size:.6rem;">New</span>{% endif %}
+                {% if s.has_price_increase %}<span class="badge badge-yellow" style="font-size:.6rem;">+{{ s.price_increase_pct }}%</span>{% endif %}
+              </div>
+              <div style="font-size:.7rem; color:var(--muted); margin-top:2px;">{{ s.category }} · {{ s.occurrences }}×</div>
+            </td>
+            <td><span class="badge badge-muted">{{ s.cycle | title }}</span></td>
+            <td style="text-align:right; font-weight:700; color:var(--text);">₹{{ "{:,.0f}".format(s.avg_amount) }}</td>
+            <td style="text-align:right; font-size:.78rem; color:var(--muted);">{{ s.next_expected }}</td>
+          </tr>
+          {% endfor %}
+          </tbody>
+        </table>
+        {% else %}
+        <p class="empty">No subscriptions detected.</p>
+        {% endif %}
+      </div>
+
+    </div><!-- /left col -->
+
+    <!-- ══ RIGHT COLUMN ═══════════════════════════════════════════════════════ -->
+    <div class="col">
+
+      <!-- ── Charts ─────────────────────────────────────────────────────── -->
+      <div class="card">
+        <div class="tabs" data-tab-group="charts">
+          <button class="tab-btn active" data-tab="trend">Monthly Trend</button>
+          <button class="tab-btn" data-tab="pie">By Category</button>
+          <button class="tab-btn" data-tab="stacked">Breakdown</button>
+          {% if mom.available %}<button class="tab-btn" data-tab="mom">MoM Change</button>{% endif %}
+        </div>
+        <div data-panel-group="charts">
+          <div class="tab-panel active" data-panel="trend">
+            <div class="chart-container" style="height:210px;"><canvas id="trendChart"></canvas></div>
+            <p style="font-size:.7rem; color:var(--muted); margin-top:.5rem;">Red dots = months with unusually high spending vs your own average.</p>
+          </div>
+          <div class="tab-panel" data-panel="pie">
+            <div class="chart-container" style="height:240px;"><canvas id="pieChart"></canvas></div>
+          </div>
+          <div class="tab-panel" data-panel="stacked">
+            <div class="chart-container" style="height:240px;"><canvas id="stackedChart"></canvas></div>
+          </div>
+          {% if mom.available %}
+          <div class="tab-panel" data-panel="mom">
+            <div class="chart-container" style="height:240px;"><canvas id="momChart"></canvas></div>
+            <p style="font-size:.7rem; color:var(--muted); margin-top:.5rem;">
+              {{ mom.last_month[5:] }} vs {{ mom.this_month[5:] }} · green bar = spent less · red = spent more.
+            </p>
+          </div>
+          {% endif %}
+        </div>
+      </div>
+
+      <!-- ── Spending Anomalies ─────────────────────────────────────────── -->
+      {% if anomalies %}
+      <div class="card">
+        <div class="flex-between" style="margin-bottom:.75rem;">
+          <h2 style="margin:0;" data-tooltip="High Amount = 2.5× typical spend in that category. Late Night = after 10 PM (or 12 AM if no time in CSV). Weekend Spike = 3× usual daily spend. Burst = 4+ charges to same merchant within 24 h.">
+            Spending Anomalies
+            <span class="info-icon">?</span>
+          </h2>
+          <span class="badge badge-red">{{ anomalies | length }} flagged</span>
+        </div>
+
+        <div id="anomaly-list">
+        {% for a in anomalies[:5] %}
+        <div class="item-row">
+          <div class="item-main">
+            <div class="flex-gap-sm">
+              <span class="name">{{ a.merchant }}</span>
+              <span class="badge badge-{{ a.severity | severity_badge }}">{{ a.severity }}</span>
+              {% for t in a.anomaly_types %}
+              <span class="badge badge-purple" style="font-size:.6rem;">{{ anomaly_labels.get(t, t) }}</span>
+              {% endfor %}
+            </div>
+            <div class="sub" style="margin-top:3px;">{{ a.date[:10] | format_date }} · {{ a.category }}</div>
+          </div>
+          <div class="item-right">
+            <div class="amount">₹{{ "{:,.0f}".format(a.amount) }}</div>
+          </div>
+        </div>
+        {% endfor %}
+
+        {% if anomalies | length > 5 %}
+        <div id="anomaly-extra" style="display:none;">
+        {% for a in anomalies[5:] %}
+        <div class="item-row">
+          <div class="item-main">
+            <div class="flex-gap-sm">
+              <span class="name">{{ a.merchant }}</span>
+              <span class="badge badge-{{ a.severity | severity_badge }}">{{ a.severity }}</span>
+              {% for t in a.anomaly_types %}
+              <span class="badge badge-purple" style="font-size:.6rem;">{{ anomaly_labels.get(t, t) }}</span>
+              {% endfor %}
+            </div>
+            <div class="sub" style="margin-top:3px;">{{ a.date[:10] | format_date }} · {{ a.category }}</div>
+          </div>
+          <div class="item-right">
+            <div class="amount">₹{{ "{:,.0f}".format(a.amount) }}</div>
+          </div>
+        </div>
+        {% endfor %}
+        </div>
+        <button class="show-more-btn" onclick="toggleAnomalies(this)">Show {{ anomalies | length - 5 }} more ↓</button>
+        {% endif %}
+        </div>
+      </div>
+      {% endif %}
+
+      <!-- ── Transactions Table ─────────────────────────────────────────── -->
+      <div class="card">
+        <div class="table-controls">
+          <h2 style="margin:0;">
+            All Transactions
+            <span style="font-size:.8rem; font-weight:400; color:var(--muted);">(<span id="txn-count">{{ data.transaction_count }}</span>)</span>
+          </h2>
+          <div class="flex-gap">
+            <input id="txn-search" class="search-input" placeholder="Search merchant…" type="text" />
+            <select id="txn-cat" class="filter-select">
+              <option value="All">All categories</option>
+              {% for cat in categories %}<option value="{{ cat }}">{{ cat }}</option>{% endfor %}
+            </select>
+            <select id="txn-type" class="filter-select">
+              <option value="All">All types</option>
+              <option value="debit">Debits only</option>
+              <option value="credit">Credits only</option>
+            </select>
+          </div>
+        </div>
+
+        <div style="overflow-x:auto;">
+          <table>
+            <thead>
+              <tr>
+                <th>Date</th>
+                <th>Merchant</th>
+                <th>Category</th>
+                <th style="text-align:right;">Amount</th>
+              </tr>
+            </thead>
+            <tbody id="txn-tbody">
+              {% for t in data.transactions %}
+              <tr data-merchant="{{ (t.merchant or '') | lower }}"
+                  data-desc="{{ t.description | lower }}"
+                  data-category="{{ t.category or '' }}"
+                  data-type="{{ t.type }}">
+                <td style="font-size:.78rem; color:var(--muted); white-space:nowrap;">{{ t.date[:10] | format_date }}</td>
+                <td>
+                  <div class="merchant-name">{{ t.merchant or t.description[:40] }}</div>
+                  {% if t.upi_id %}<div class="merchant-sub">{{ t.upi_id }}</div>{% endif %}
+                </td>
+                <td>
+                  <span class="badge" style="background:{{ cat_colors.get(t.category, '#64748b') }}22; color:{{ cat_colors.get(t.category, '#94a3b8') }};">
+                    {{ t.category or "Other" }}
+                  </span>
+                </td>
+                <td class="right {{ t.type }}">
+                  {{ "+" if t.type == "credit" else "−" }}₹{{ "{:,.0f}".format(t.amount) }}
+                </td>
+              </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+
+        <div class="pagination">
+          <span id="txn-page-info" style="color:var(--muted);"></span>
+          <div class="flex-gap">
+            <button class="page-btn" id="txn-prev">← Prev</button>
+            <button class="page-btn" id="txn-next">Next →</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- ── Payday Drain ──────────────────────────────────────────────── -->
+      {% if payday.detected %}
+      <div class="card">
+        <h2 data-tooltip="How fast you spend after your salary arrives. Week 1 includes rent/EMI. Weeks 3–4 are typically leaner.">
+          Payday Drain Analysis
+          <span class="info-icon">?</span>
+        </h2>
+
+        <div class="summary-tiles" style="margin-bottom:1rem;">
+          <div class="summary-tile">
+            <div class="label">Payday</div>
+            <div class="value">{{ payday.payday_day }}th</div>
+          </div>
+          <div class="summary-tile">
+            <div class="label">Median salary</div>
+            <div class="value green">₹{{ "{:,.0f}".format(payday.monthly_salary) }}</div>
+          </div>
+          <div class="summary-tile">
+            <div class="label">50% gone in</div>
+            <div class="value {% if payday.days_to_half and payday.days_to_half < 10 %}red{% elif payday.days_to_half and payday.days_to_half < 15 %}yellow{% else %}green{% endif %}">
+              {% if payday.days_to_half %}{{ payday.days_to_half }} days{% else %}—{% endif %}
+            </div>
+          </div>
+        </div>
+
+        {% for w in payday.drain_weeks %}
+        <div class="drain-row">
+          <div class="drain-label">{{ w.label }}</div>
+          <div class="drain-bar-wrap">
+            <div class="drain-bar" style="width:{{ w.pct }}%; background:{% if w.week == 1 %}var(--blue){% elif w.week == 2 %}var(--yellow){% elif w.week == 3 %}var(--accent){% else %}var(--muted){% endif %};"></div>
+          </div>
+          <div class="drain-meta">₹{{ "{:,.0f}".format(w.spend) }} &nbsp;<span style="color:var(--muted)">{{ w.pct }}%</span></div>
+        </div>
+        {% endfor %}
+
+        {% if payday.fastest_drain_month %}
+        <div class="alert-strip warn" style="margin-top:.75rem;">
+          <span>Fastest month: <strong style="color:var(--text)">{{ payday.fastest_drain_month }}</strong> — hit 50% of salary in {{ payday.fastest_drain_days }} days.</span>
+        </div>
+        {% endif %}
+      </div>
+      {% endif %}
+
+      <!-- ── Recurring Habits ───────────────────────────────────────────── -->
+      {% if habits %}
+      <div class="card">
+        <div class="flex-between" style="margin-bottom:.75rem;">
+          <h2 style="margin:0;" data-tooltip="Regular payments that aren't formal subscriptions — fuel top-ups, weekly vendors, domestic help, habitual coffee spots. These are predictable costs worth budgeting for.">
+            Recurring Habits
+            <span class="info-icon">?</span>
+          </h2>
+          <span class="badge badge-blue">{{ habits_summary.total_habits }} detected · ₹{{ "{:,.0f}".format(habits_summary.monthly_cost) }}/mo</span>
+        </div>
+        <table class="sub-table">
+          <thead>
+            <tr>
+              <th>Merchant</th>
+              <th>Freq</th>
+              <th style="text-align:right;">Avg</th>
+              <th style="text-align:right;">Total spent</th>
+            </tr>
+          </thead>
+          <tbody>
+          {% for h in habits %}
+          <tr>
+            <td>
+              <div style="font-weight:600; color:var(--text);">{{ h.merchant }}</div>
+              <div style="font-size:.7rem; color:var(--muted); margin-top:2px;">
+                {{ h.category }} · {{ h.occurrences }}× · last {{ h.last_seen }}
+              </div>
+            </td>
+            <td><span class="badge badge-muted">{{ h.habit_type }}</span></td>
+            <td style="text-align:right; font-weight:600; color:var(--text);">₹{{ "{:,.0f}".format(h.avg_amount) }}</td>
+            <td style="text-align:right; color:var(--muted);">₹{{ "{:,.0f}".format(h.total_spent) }}</td>
+          </tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% endif %}
+
+      <!-- ── Balance Drift ──────────────────────────────────────────────── -->
+      {% if balance_drift.available %}
+      <div class="card">
+        <h2 data-tooltip="Uses the running balance column from your bank statement to track cash-flow stress days and overall account health trend.">
+          Balance Health
+          <span class="info-icon">?</span>
+        </h2>
+
+        <div class="summary-tiles" style="margin-bottom:1rem;">
+          <div class="summary-tile">
+            <div class="label">Trend</div>
+            <div class="value {% if balance_drift.balance_trend == 'growing' %}green{% elif balance_drift.balance_trend == 'declining' %}red{% else %}yellow{% endif %}">
+              {{ balance_drift.balance_trend | title }}
+            </div>
+          </div>
+          <div class="summary-tile">
+            <div class="label">Stress days (&lt;₹{{ "{:,.0f}".format(balance_drift.stress_threshold) }})</div>
+            <div class="value {% if balance_drift.stress_days > 5 %}red{% elif balance_drift.stress_days > 0 %}yellow{% else %}green{% endif %}">
+              {{ balance_drift.stress_days }}
+            </div>
+          </div>
+          <div class="summary-tile">
+            <div class="label">Lowest balance</div>
+            <div class="value {% if balance_drift.lowest_balance < 500 %}red{% elif balance_drift.lowest_balance < 2000 %}yellow{% endif %}">
+              ₹{{ "{:,.0f}".format(balance_drift.lowest_balance) }}
+            </div>
+          </div>
+        </div>
+
+        {% if balance_drift.stress_days > 0 %}
+        <div class="alert-strip warn" style="margin-bottom:.75rem;">
+          <span>Balance dipped below ₹{{ "{:,.0f}".format(balance_drift.stress_threshold) }} on <strong>{{ balance_drift.stress_days }} day{{ 's' if balance_drift.stress_days != 1 }}</strong>.
+          Lowest was ₹{{ "{:,.0f}".format(balance_drift.lowest_balance) }} on {{ balance_drift.lowest_balance_date }}.</span>
+        </div>
+        {% endif %}
+
+        <div class="section-label">Month-end balances</div>
+        {% for m in balance_drift.month_end_balances %}
+        <div class="flex-between" style="padding:.3rem 0; border-bottom:1px solid var(--border); font-size:.82rem;">
+          <span style="color:var(--muted);">{{ m.month }}</span>
+          <span style="font-weight:600; color:var(--text);">₹{{ "{:,.0f}".format(m.balance) }}</span>
+          <span style="font-size:.72rem; color:{% if m.trend.startswith('+') %}var(--green){% elif m.trend.startswith('−') %}var(--red){% else %}var(--muted){% endif %};">{{ m.trend }}</span>
+        </div>
+        {% endfor %}
+      </div>
+      {% endif %}
+
+      <!-- ── Low-confidence anomalies (CSV artifact bucket) ─────────────── -->
+      {% if anomalies_low %}
+      <div class="card">
+        <div class="flex-between" style="margin-bottom:.75rem;">
+          <h2 style="margin:0;" data-tooltip="These transactions were flagged only because the CSV had no transaction time — all entries defaulted to 12:00 AM, triggering the late-night detector. They are likely NOT impulsive.">
+            Possible CSV Artifacts
+            <span class="info-icon">?</span>
+          </h2>
+          <span class="badge badge-muted">{{ anomalies_low | length }} low-confidence</span>
+        </div>
+        <p style="font-size:.75rem; color:var(--muted); margin-bottom:.75rem; line-height:1.5;">
+          Your CSV may not include transaction times — these were stamped 12:00 AM and triggered the late-night detector. They are excluded from your impulse score.
+        </p>
+        {% for a in anomalies_low[:5] %}
+        <div class="item-row" style="opacity:.7;">
+          <div class="item-main">
+            <div class="flex-gap-sm">
+              <span class="name">{{ a.merchant }}</span>
+              <span class="badge badge-muted" style="font-size:.6rem;">no time data</span>
+            </div>
+            <div class="sub" style="margin-top:3px;">{{ a.date[:10] | format_date }} · {{ a.category }}</div>
+          </div>
+          <div class="item-right">
+            <div class="amount" style="color:var(--muted);">₹{{ "{:,.0f}".format(a.amount) }}</div>
+          </div>
+        </div>
+        {% endfor %}
+      </div>
+      {% endif %}
+
+      <!-- ── Budget Planner ─────────────────────────────────────────────── -->
+      {% if budgets.available %}
+      <div class="card">
+        <div class="flex-between" style="margin-bottom:.75rem;">
+          <h2 style="margin:0;" data-tooltip="Auto-budgets based on your historical median spend per category +10% buffer. Red = over, yellow = approaching limit.">
+            Budget Planner
+            <span class="info-icon">?</span>
+          </h2>
+          <div class="flex-gap">
+            {% if budgets.over_budget_count > 0 %}
+            <span class="badge badge-red">{{ budgets.over_budget_count }} over</span>
+            {% endif %}
+            {% if budgets.warn_count > 0 %}
+            <span class="badge badge-yellow">{{ budgets.warn_count }} near limit</span>
+            {% endif %}
+          </div>
+        </div>
+
+        <div class="summary-tiles" style="margin-bottom:1rem;">
+          <div class="summary-tile">
+            <div class="label">Total budget</div>
+            <div class="value">₹{{ "{:,.0f}".format(budgets.total_budget) }}</div>
+          </div>
+          <div class="summary-tile">
+            <div class="label">Spent so far</div>
+            <div class="value {% if budgets.total_pct > 100 %}red{% elif budgets.total_pct > 80 %}yellow{% else %}green{% endif %}">
+              ₹{{ "{:,.0f}".format(budgets.total_spent) }}
+            </div>
+          </div>
+          <div class="summary-tile">
+            <div class="label">% used</div>
+            <div class="value {% if budgets.total_pct > 100 %}red{% elif budgets.total_pct > 80 %}yellow{% else %}green{% endif %}">
+              {{ budgets.total_pct }}%
+            </div>
+          </div>
+        </div>
+
+        {% for b in budgets.categories %}
+        <div class="budget-row">
+          <div class="budget-cat-name">{{ b.category }}</div>
+          <div class="budget-bar-wrap">
+            <div class="budget-bar {% if b.status == 'over' %}over{% elif b.status == 'warning' %}warn{% endif %}"
+                 style="width:{{ [b.pct_used, 100] | min }}%;"></div>
+          </div>
+          <div class="budget-meta">
+            <span class="{% if b.status == 'over' %}red{% elif b.status == 'warning' %}yellow{% else %}green{% endif %}" style="font-weight:600; font-size:.78rem;">
+              ₹{{ "{:,.0f}".format(b.spent) }}
+            </span>
+            <span style="color:var(--muted); font-size:.7rem;"> / ₹{{ "{:,.0f}".format(b.budget) }}</span>
+          </div>
+        </div>
+        {% endfor %}
+        <p style="font-size:.68rem; color:var(--muted); margin-top:.5rem;">
+          Budgets auto-set from your historical median spend. {{ budgets.current_month }} is the current month being tracked.
+        </p>
+      </div>
+      {% endif %}
+
+      <!-- ── Peer Benchmarks ────────────────────────────────────────────── -->
+      {% if benchmarks.available %}
+      <div class="card">
+        <div class="flex-between" style="margin-bottom:.75rem;">
+          <h2 style="margin:0;" data-tooltip="How your spending in each category compares to Indians in the same income band. Based on RBI household expenditure data.">
+            Peer Benchmarks
+            <span class="info-icon">?</span>
+          </h2>
+          <span class="badge badge-blue">{{ benchmarks.band_label }}</span>
+        </div>
+        {% if benchmarks.above_count > 0 %}
+        <div class="alert-strip warn" style="margin-bottom:.75rem;">
+          <span>You're above the healthy range in <strong>{{ benchmarks.above_count }} categor{{ 'y' if benchmarks.above_count == 1 else 'ies' }}</strong> compared to peers in your income band.</span>
+        </div>
+        {% endif %}
+
+        {% for b in benchmarks.categories %}
+        <div class="benchmark-row">
+          <div class="benchmark-cat">{{ b.category }}</div>
+          <div class="benchmark-bars">
+            <div class="benchmark-bar-wrap" data-tooltip="Your spend: {{ b.your_pct }}% of income">
+              <div class="benchmark-bar you" style="width:{{ [b.your_pct * 2, 100] | min }}%;"></div>
+            </div>
+            <div class="benchmark-bar-wrap" data-tooltip="Peer median: {{ b.median_pct }}% of income">
+              <div class="benchmark-bar peer" style="width:{{ [b.median_pct * 2, 100] | min }}%;"></div>
+            </div>
+          </div>
+          <div class="benchmark-values">
+            <span class="{% if b.status == 'above' %}red{% elif b.status == 'below' %}green{% else %}text-muted{% endif %}" style="font-size:.75rem; font-weight:600;">
+              {{ b.your_pct }}%
+            </span>
+            <span style="color:var(--muted); font-size:.68rem;"> you · {{ b.median_pct }}% peer</span>
+          </div>
+        </div>
+        {% endfor %}
+        <p style="font-size:.68rem; color:var(--muted); margin-top:.5rem;">
+          Averages from RBI/NSSO household expenditure data for {{ benchmarks.band_label }} earners.
+        </p>
+      </div>
+      {% endif %}
+
+      <!-- ── Goals Tracker ──────────────────────────────────────────────── -->
+      <div class="card">
+        <h2 style="margin-bottom:.75rem;" data-tooltip="Set a savings goal and see how many months it will take at your current surplus.">
+          Goals Tracker
+          <span class="info-icon">?</span>
+        </h2>
+        <div class="goal-form">
+          <div class="goal-inputs">
+            <input id="goal-label" class="search-input" placeholder="Goal name (e.g. Emergency Fund)" style="flex:1; width:auto;" />
+            <input id="goal-amount" class="search-input" placeholder="Target ₹ amount" type="number" style="width:140px;" />
+            <input id="goal-saved" class="search-input" placeholder="Already saved ₹" type="number" style="width:130px;" />
+            <button class="btn-ghost" onclick="calcGoal()">Calculate →</button>
+          </div>
+          <div id="goal-result" style="display:none; margin-top:.75rem;">
+            <div class="goal-ring-row">
+              <div style="position:relative; width:80px; height:80px; flex-shrink:0;">
+                <svg viewBox="0 0 80 80" width="80" height="80">
+                  <circle cx="40" cy="40" r="34" fill="none" stroke="var(--surface3)" stroke-width="7"/>
+                  <circle id="goal-ring-circle" cx="40" cy="40" r="34" fill="none"
+                          stroke="var(--accent)" stroke-width="7" stroke-linecap="round"
+                          transform="rotate(-90 40 40)"/>
+                </svg>
+                <div style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;">
+                  <span id="goal-pct-label" style="font-size:.85rem;font-weight:700;color:var(--text);"></span>
+                </div>
+              </div>
+              <div style="flex:1;">
+                <div id="goal-message" style="font-size:.82rem; color:var(--text-2); line-height:1.6;"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ── Sub Reminders ──────────────────────────────────────────────── -->
+      {% if subs.list %}
+      <div class="card">
+        <h2 style="margin-bottom:.75rem;" data-tooltip="Copy upcoming renewal dates to your calendar so you can cancel before being charged.">
+          Subscription Reminders
+          <span class="info-icon">?</span>
+        </h2>
+        <p style="font-size:.75rem; color:var(--muted); margin-bottom:.75rem;">Click any row to copy a calendar reminder to your clipboard.</p>
+        {% for s in subs.list if s.next_expected != "—" %}
+        <div class="reminder-row" onclick="copyReminder('{{ s.merchant }}', '{{ s.next_expected }}', {{ s.avg_amount }})" title="Click to copy calendar reminder">
+          <div style="flex:1;">
+            <div style="font-weight:600; color:var(--text); font-size:.85rem;">{{ s.merchant }}</div>
+            <div style="font-size:.7rem; color:var(--muted);">Next: {{ s.next_expected }} · ₹{{ "{:,.0f}".format(s.avg_amount) }}</div>
+          </div>
+          <span class="badge badge-muted" style="font-size:.65rem;">📋 Copy</span>
+        </div>
+        {% endfor %}
+        <div id="reminder-toast" style="display:none; margin-top:.5rem; font-size:.75rem; color:var(--green);">Copied to clipboard!</div>
+      </div>
+      {% endif %}
+
+      <!-- ── AI Coach ───────────────────────────────────────────────────── -->
+      <div class="card" style="border-color:rgba(129,140,248,.3);">
+        <h2 style="margin-bottom:.75rem;">AI Financial Coach</h2>
+        <div id="coach-messages" class="coach-messages"></div>
+        <div class="coach-input-row">
+          <input id="coach-input" class="search-input" style="flex:1;width:auto;"
+                 placeholder="Ask e.g. 'How can I save more?' or 'Where am I overspending?'"
+                 onkeydown="if(event.key==='Enter') sendCoachMessage()" />
+          <button class="btn-ghost" onclick="sendCoachMessage()">Ask →</button>
+        </div>
+        <div class="coach-suggestions">
+          <button class="suggestion-chip" onclick="askCoach('What is my health score and how can I improve it?')">Health score tips</button>
+          <button class="suggestion-chip" onclick="askCoach('Where am I spending the most compared to last month?')">Biggest MoM changes</button>
+          <button class="suggestion-chip" onclick="askCoach('Should I cancel any subscriptions?')">Subscription advice</button>
+          <button class="suggestion-chip" onclick="askCoach('How long will it take me to save ₹1 lakh?')">Savings timeline</button>
+        </div>
+      </div>
+
+      <!-- ── Export + Multi-account ─────────────────────────────────────── -->
+      <div class="card">
+        <h2 style="margin-bottom:.75rem;">Export &amp; Multi-account</h2>
+        <div class="feature-grid" style="grid-template-columns:1fr 1fr;">
+
+          <div class="feature-action-tile" onclick="exportCSV()">
+            <div class="feature-icon">📥</div>
+            <div>
+              <div class="feature-name">Export CSV</div>
+              <div class="feature-desc">Download all transactions</div>
+            </div>
+          </div>
+
+          <div class="feature-action-tile" onclick="document.getElementById('add-account-input').click()">
+            <div class="feature-icon">🏦</div>
+            <div>
+              <div class="feature-name">Add Account</div>
+              <div class="feature-desc">Merge a second statement</div>
+            </div>
+            <input type="file" id="add-account-input" accept=".pdf,.csv,.xlsx,.xls"
+                   style="display:none;" onchange="addAccount(this)" />
+          </div>
+
+          <div class="feature-action-tile" onclick="window.print()">
+            <div class="feature-icon">🖨️</div>
+            <div>
+              <div class="feature-name">Print Report</div>
+              <div class="feature-desc">Printer-friendly summary</div>
+            </div>
+          </div>
+
+          <div class="feature-action-tile" onclick="copyReportLink()">
+            <div class="feature-icon">🔗</div>
+            <div>
+              <div class="feature-name">Share Link</div>
+              <div class="feature-desc">Copy shareable summary text</div>
+            </div>
+          </div>
+
+        </div>
+        <div id="export-status" style="font-size:.75rem; color:var(--green); margin-top:.5rem; display:none;"></div>
+      </div>
+
+    </div><!-- /right col -->
+  </div><!-- /grid-2 -->
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.6/dist/chart.umd.min.js"></script>
+<script src="/static/js/app.js"></script>
+<script>
+  initTabs("charts");
+  initTransactionTable();
+  animateRing("score-svg", {{ hs.score }});
+
+  buildTrendChart("trendChart",
+    {{ chart_data.trend_labels | tojson }},
+    {{ chart_data.trend_values | tojson }},
+    {{ chart_data.trend_anomalies | tojson }}
+  );
+  buildPieChart("pieChart",
+    {{ chart_data.pie_labels | tojson }},
+    {{ chart_data.pie_values | tojson }}
+  );
+  buildStackedBar("stackedChart",
+    {{ chart_data.stacked_labels | tojson }},
+    {{ chart_data.stacked_datasets | tojson }}
+  );
+
+  {% if mom.available %}
+  buildMomChart("momChart",
+    {{ mom.categories | map(attribute='category') | list | tojson }},
+    {{ mom.categories | map(attribute='last') | list | tojson }},
+    {{ mom.categories | map(attribute='this') | list | tojson }}
+  );
+  {% endif %}
+
+  function toggleAnomalies(btn) {
+    const extra = document.getElementById("anomaly-extra");
+    const hidden = extra.style.display === "none";
+    extra.style.display = hidden ? "block" : "none";
+    btn.textContent = hidden
+      ? "Show less ↑"
+      : "Show " + extra.querySelectorAll(".item-row").length + " more ↓";
+  }
+
+  // ── Goals Tracker ───────────────────────────────────────────────────────
+  function calcGoal() {
+    const label  = document.getElementById("goal-label").value.trim() || "Goal";
+    const target = parseFloat(document.getElementById("goal-amount").value) || 0;
+    const saved  = parseFloat(document.getElementById("goal-saved").value)  || 0;
+    if (target <= 0) return;
+
+    fetch("/api/goal-progress", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({
+        target_amount:   target,
+        target_label:    label,
+        monthly_income:  {{ hs.monthly_income }},
+        monthly_expense: {{ hs.monthly_expense }},
+        current_savings: saved,
+      }),
+    })
+    .then(r => r.json())
+    .then(data => {
+      const pct = Math.min(data.pct_saved, 100);
+      const r34 = 34, c = 2 * Math.PI * r34;
+      const circle = document.getElementById("goal-ring-circle");
+      circle.style.strokeDasharray  = c;
+      circle.style.strokeDashoffset = c - (pct / 100) * c;
+      document.getElementById("goal-pct-label").textContent  = pct.toFixed(0) + "%";
+      document.getElementById("goal-message").textContent    = data.message;
+      document.getElementById("goal-result").style.display   = "flex";
+    });
+  }
+
+  // ── Sub Reminders ───────────────────────────────────────────────────────
+  function copyReminder(merchant, date, amount) {
+    const text = `Subscription reminder: ${merchant} — ₹${amount.toLocaleString("en-IN")} due on ${date}`;
+    navigator.clipboard.writeText(text).then(() => {
+      const t = document.getElementById("reminder-toast");
+      t.style.display = "block";
+      setTimeout(() => t.style.display = "none", 2500);
+    });
+  }
+
+  // ── CSV Export ──────────────────────────────────────────────────────────
+  function exportCSV() {
+    const transactions = {{ data.transactions | tojson }};
+    fetch("/api/export-csv", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({transactions}),
+    })
+    .then(r => r.blob())
+    .then(blob => {
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url; a.download = "transactions.csv"; a.click();
+      URL.revokeObjectURL(url);
+      showExportStatus("Downloaded transactions.csv");
+    });
+  }
+
+  // ── Add second account ──────────────────────────────────────────────────
+  function addAccount(input) {
+    const file = input.files[0];
+    if (!file) return;
+    showExportStatus("Uploading " + file.name + "...");
+    const form = new FormData();
+    form.append("file", file);
+    fetch("/analyze", {method: "POST", body: form})
+      .then(r => r.text())
+      .then(html => { document.open(); document.write(html); document.close(); })
+      .catch(() => showExportStatus("Upload failed."));
+  }
+
+  // ── Share / print helpers ───────────────────────────────────────────────
+  function copyReportLink() {
+    const summary = `UPI Expense Report\nHealth Score: {{ hs.score }}/100 (Grade {{ hs.grade }})\nSavings Rate: {{ hs.savings_rate }}%\nMonthly Income: ₹{{ "{:,.0f}".format(hs.monthly_income) }}\nMonthly Spend: ₹{{ "{:,.0f}".format(hs.monthly_expense) }}`;
+    navigator.clipboard.writeText(summary).then(() => showExportStatus("Summary copied to clipboard!"));
+  }
+
+  function showExportStatus(msg) {
+    const el = document.getElementById("export-status");
+    el.textContent = msg; el.style.display = "block";
+    setTimeout(() => el.style.display = "none", 3000);
+  }
+
+  // ── AI Coach ────────────────────────────────────────────────────────────
+  const _COACH_CTX = {
+    hs:   {{ hs | tojson }},
+    mom:  {{ mom | tojson }},
+    subs: {{ subs | tojson }},
+  };
+
+  function sendCoachMessage() {
+    const input = document.getElementById("coach-input");
+    const q = input.value.trim();
+    if (!q) return;
+    input.value = "";
+    askCoach(q);
+  }
+
+  function askCoach(question) {
+    appendCoachMsg("user", question);
+    const thinking = appendCoachMsg("bot", "...");
+
+    fetch("/api/ask", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({question, context: _COACH_CTX}),
+    })
+    .then(r => r.json())
+    .then(data => { thinking.textContent = data.answer; })
+    .catch(() => { thinking.textContent = "Sorry, couldn't reach the AI coach right now."; });
+  }
+
+  function appendCoachMsg(role, text) {
+    const box = document.getElementById("coach-messages");
+    const div = document.createElement("div");
+    div.className = "coach-msg coach-msg-" + role;
+    div.textContent = text;
+    box.appendChild(div);
+    box.scrollTop = box.scrollHeight;
+    return div;
+  }
+</script>
+{% endblock %}

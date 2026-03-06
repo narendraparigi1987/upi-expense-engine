@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+
+{% block title %}UPI Expense Intelligence – Upload{% endblock %}
+
+{% block body %}
+<div class="center">
+  <div style="max-width:540px; width:100%; text-align:center; margin-bottom:2.5rem;">
+    <h1 style="font-size:2rem; font-weight:700; color:var(--text); margin-bottom:.5rem;">
+      UPI Expense Intelligence
+    </h1>
+    <p style="color:var(--muted); font-size:1rem;">
+      Upload your bank statement to get instant insights — categorised spend,
+      subscription alerts, impulse patterns, and a financial health score.
+    </p>
+  </div>
+
+  <!-- Upload zone -->
+  <div id="upload-zone" class="upload-zone" style="max-width:540px; width:100%;">
+    <input type="file" id="file-input" accept=".pdf,.csv,.xlsx,.xls" />
+    <div class="icon">📂</div>
+    <p style="font-size:1.05rem; font-weight:600; color:var(--text);">Drop your bank statement here</p>
+    <p class="hint">PDF, CSV or Excel &nbsp;·&nbsp; HDFC · SBI · ICICI · Axis · Kotak</p>
+    <span class="btn-upload">Browse files</span>
+  </div>
+
+  <!-- Loading state (hidden initially) -->
+  <div id="loading-state" style="display:none; max-width:540px; width:100%; text-align:center;">
+    <div class="spinner"></div>
+    <p style="color:var(--text); font-weight:500;">Analysing <span id="loading-filename"></span></p>
+    <p class="hint mt1">Categorising transactions · detecting subscriptions · scoring health</p>
+  </div>
+
+  <!-- Error -->
+  <p id="error-msg" class="error-msg" style="display:none;">⚠ </p>
+
+  <div style="display:flex; gap:2rem; margin-top:2rem; color:var(--muted); font-size:.78rem;">
+    <span>🔒 Data never leaves your device</span>
+    <span>✨ No sign-up required</span>
+  </div>
+</div>
+
+{% endblock %}
+
+{% block scripts %}
+<script src="/static/js/app.js"></script>
+{% endblock %}
