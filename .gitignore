@@ -36,3 +36,20 @@ backend/uploads/
 
 # Jupyter
 .ipynb_checkpoints/
+
+# ML model cache (sentence-transformers downloads)
+backend/models/
+backend/.model_cache/
+*.pkl
+*.joblib
+
+# SQLite session DB (user data — never commit)
+backend/*.db
+backend/*.sqlite
+
+# Data files (may contain PII)
+*.csv
+*.xlsx
+*.xls
+combined_6mo_labeled.csv
+income_vs_expense_summary.csv

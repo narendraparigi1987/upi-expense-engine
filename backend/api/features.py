@@ -1,10 +1,12 @@
 """
-Feature routes: AI Coach, PDF export, multi-account session.
+Feature routes: AI Coach, CSV export, multi-account session.
 
-POST /api/ask           → AI financial coach (Claude)
-GET  /api/export-csv    → Download transactions as CSV
-POST /api/add-account   → Add a second statement to an in-memory session
-GET  /api/session-clear → Clear multi-account session
+POST /api/ask              → AI financial coach (Claude)
+POST /api/export-csv       → Download transactions as CSV
+POST /api/add-account      → Add a second statement to a persistent session
+GET  /api/session-clear    → Clear session from SQLite
+GET  /api/sessions         → List all stored sessions
+POST /api/recategorize     → Override a transaction's category (persistent)
 """
 
 import io
@@ -18,11 +20,15 @@ from fastapi import APIRouter, Request, HTTPException
 from fastapi.responses import StreamingResponse, JSONResponse
 from pydantic import BaseModel
 
-feature_router = APIRouter()
+from engine.session_store import (
+    save_transactions,
+    load_transactions,
+    append_transactions,
+    clear_session,
+    list_sessions,
+)
 
-# ── In-memory multi-account session store (keyed by session cookie) ───────────
-# Simple dict: session_id → list of serialised transaction dicts
-_SESSIONS: dict[str, list[dict]] = {}
+feature_router = APIRouter()
 
 
 # ── AI Coach ─────────────────────────────────────────────────────────────────
@@ -212,3 +218,77 @@ async def goal_progress(body: GoalRequest):
             f"in {round(months, 1)} months."
         ),
     }
+
+
+# ── Multi-account session (SQLite-backed) ─────────────────────────────────────
+
+class AddAccountRequest(BaseModel):
+    session_id: str
+    transactions: list[dict]
+
+
+@feature_router.post("/api/add-account")
+async def add_account(body: AddAccountRequest):
+    """Append transactions from a second statement to an existing session."""
+    count = await append_transactions(body.session_id, body.transactions)
+    return {"session_id": body.session_id, "total_transactions": count}
+
+
+@feature_router.get("/api/session-clear")
+async def session_clear(session_id: str):
+    await clear_session(session_id)
+    return {"cleared": True, "session_id": session_id}
+
+
+@feature_router.get("/api/sessions")
+async def get_sessions():
+    sessions = await list_sessions()
+    return {"sessions": sessions}
+
+
+# ── Category correction (persistent overrides) ────────────────────────────────
+
+_CORRECTIONS_PATH = Path(__file__).parent.parent / "category_corrections.json"
+
+
+def _load_corrections() -> dict:
+    if _CORRECTIONS_PATH.exists():
+        try:
+            return json.loads(_CORRECTIONS_PATH.read_text())
+        except Exception:
+            pass
+    return {}
+
+
+def _save_corrections(corrections: dict) -> None:
+    _CORRECTIONS_PATH.write_text(json.dumps(corrections, indent=2))
+
+
+class RecategorizeRequest(BaseModel):
+    transaction_id: str   # date|merchant key
+    merchant: str
+    new_category: str
+
+
+@feature_router.post("/api/recategorize")
+async def recategorize(body: RecategorizeRequest):
+    """
+    Store a user category override.
+    The categorizer checks these on next upload to auto-apply known corrections.
+    """
+    from engine.categorizer import CATEGORIES
+    if body.new_category not in CATEGORIES and body.new_category != "Other":
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unknown category '{body.new_category}'. Valid: {sorted(CATEGORIES)}",
+        )
+    corrections = _load_corrections()
+    key = body.merchant.lower().strip()
+    corrections[key] = body.new_category
+    _save_corrections(corrections)
+    return {"merchant": body.merchant, "category": body.new_category, "stored": True}
+
+
+@feature_router.get("/api/corrections")
+async def list_corrections():
+    return {"corrections": _load_corrections()}
