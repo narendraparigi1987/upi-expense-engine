@@ -131,6 +131,136 @@ function initTransactionTable() {
   render();
 }
 
+// ─── Inline category correction ──────────────────────────────────────────────
+
+const ALL_CATEGORIES = [
+  "Food & Dining","Groceries","Housing","Transportation","Shopping",
+  "Entertainment","Utilities","Health","Education","Finance",
+  "Travel","Personal Care","Transfer","Other",
+];
+
+function initCategoryCorrections() {
+  const tbody = document.getElementById("txn-tbody");
+  if (!tbody) return;
+  tbody.addEventListener("click", (e) => {
+    const badge = e.target.closest(".cat-badge[data-editable]");
+    if (!badge) return;
+    const tr = badge.closest("tr");
+    _openCatPicker(badge, tr ? tr.dataset.merchant : "", tr ? (tr.dataset.txnId || "") : "");
+  });
+}
+
+function _openCatPicker(badge, merchant, txnId) {
+  document.querySelector(".cat-picker-dropdown")?.remove();
+  const dd = document.createElement("div");
+  dd.className = "cat-picker-dropdown";
+  dd.style.cssText = "position:fixed;z-index:9999;background:#1a1d2e;border:1px solid #2d3154;border-radius:8px;padding:4px;min-width:160px;box-shadow:0 8px 24px rgba(0,0,0,.5)";
+  ALL_CATEGORIES.forEach((cat) => {
+    const item = document.createElement("div");
+    item.textContent = cat;
+    item.style.cssText = "padding:6px 10px;cursor:pointer;font-size:12px;color:#e2e8f0;border-radius:4px";
+    item.addEventListener("mouseenter", () => { item.style.background = "#2d3154"; });
+    item.addEventListener("mouseleave", () => { item.style.background = "transparent"; });
+    item.addEventListener("click", () => { _applyCorrection(merchant, txnId, cat, badge); dd.remove(); });
+    dd.appendChild(item);
+  });
+  const rect = badge.getBoundingClientRect();
+  dd.style.left = rect.left + "px";
+  dd.style.top  = (rect.bottom + 4) + "px";
+  document.body.appendChild(dd);
+  setTimeout(() => document.addEventListener("click", function close(ev) {
+    if (!dd.contains(ev.target)) { dd.remove(); document.removeEventListener("click", close, true); }
+  }, true), 0);
+}
+
+function _applyCorrection(merchant, txnId, newCategory, badge) {
+  fetch("/api/recategorize", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ transaction_id: txnId, merchant: merchant, new_category: newCategory }),
+  })
+  .then((r) => r.json())
+  .then(() => {
+    badge.textContent = newCategory;
+    const tr = badge.closest("tr");
+    if (tr) tr.dataset.category = newCategory;
+    badge.style.outline = "2px solid #34d399";
+    setTimeout(() => { badge.style.outline = ""; }, 1500);
+  })
+  .catch(() => {
+    badge.style.outline = "2px solid #ef4444";
+    setTimeout(() => { badge.style.outline = ""; }, 1500);
+  });
+}
+
+// ─── Spend forecast chart ─────────────────────────────────────────────────────
+
+function buildForecastChart(canvasId, categories, lastData, forecastData) {
+  const ctx = document.getElementById(canvasId);
+  if (!ctx) return;
+  new Chart(ctx, {
+    type: "bar",
+    data: {
+      labels: categories,
+      datasets: [
+        { label: "Last month", data: lastData, backgroundColor: "rgba(96,165,250,.5)", borderColor: "#60a5fa", borderWidth: 1, borderRadius: 3 },
+        {
+          label: "Forecast",
+          data: forecastData,
+          backgroundColor: forecastData.map((v, i) => v > lastData[i] ? "rgba(248,113,113,.7)" : "rgba(52,211,153,.7)"),
+          borderColor:     forecastData.map((v, i) => v > lastData[i] ? "#f87171" : "#34d399"),
+          borderWidth: 1, borderRadius: 3,
+        },
+      ],
+    },
+    options: {
+      responsive: true,
+      plugins: {
+        legend: { labels: { color: "#94a3b8", font: { size: 11 }, padding: 10 } },
+        tooltip: { ...CHART_DEFAULTS.tooltip, callbacks: { label: (c) => c.dataset.label + ": \u20B9" + Number(c.raw).toLocaleString("en-IN") } },
+      },
+      scales: {
+        x: { ticks: { color: CHART_DEFAULTS.color, font: { size: 10 } }, grid: { color: CHART_DEFAULTS.grid } },
+        y: { ticks: { color: CHART_DEFAULTS.color, font: { size: 11 }, callback: (v) => "\u20B9" + (v/1000).toFixed(0) + "k" }, grid: { color: CHART_DEFAULTS.grid } },
+      },
+    },
+  });
+}
+
+// ─── Cashflow projection chart ────────────────────────────────────────────────
+
+function buildCashflowChart(canvasId, labels, balances, stressFlags, criticalFlags) {
+  const ctx = document.getElementById(canvasId);
+  if (!ctx) return;
+  new Chart(ctx, {
+    type: "line",
+    data: {
+      labels: labels,
+      datasets: [{
+        label: "Projected Balance",
+        data: balances,
+        borderColor: "#6366f1",
+        backgroundColor: "rgba(99,102,241,.08)",
+        fill: true, tension: 0.3,
+        pointBackgroundColor: balances.map((_, i) => criticalFlags[i] ? "#ef4444" : stressFlags[i] ? "#f59e0b" : "#6366f1"),
+        pointRadius:          balances.map((_, i) => (criticalFlags[i] || stressFlags[i]) ? 5 : 2),
+        pointHoverRadius: 5,
+      }],
+    },
+    options: {
+      responsive: true,
+      plugins: {
+        legend: { display: false },
+        tooltip: { ...CHART_DEFAULTS.tooltip, callbacks: { label: (c) => "\u20B9" + Number(c.raw).toLocaleString("en-IN") } },
+      },
+      scales: {
+        x: { ticks: { color: CHART_DEFAULTS.color, font: { size: 10 }, maxTicksLimit: 10 }, grid: { color: CHART_DEFAULTS.grid } },
+        y: { ticks: { color: CHART_DEFAULTS.color, font: { size: 11 }, callback: (v) => "\u20B9" + (v/1000).toFixed(0) + "k" }, grid: { color: CHART_DEFAULTS.grid } },
+      },
+    },
+  });
+}
+
 // ─── Charts (Chart.js) ───────────────────────────────────────────────────────
 
 const CHART_COLORS = [

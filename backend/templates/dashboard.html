@@ -461,14 +461,16 @@
               <tr data-merchant="{{ (t.merchant or '') | lower }}"
                   data-desc="{{ t.description | lower }}"
                   data-category="{{ t.category or '' }}"
-                  data-type="{{ t.type }}">
+                  data-type="{{ t.type }}"
+                  data-txn-id="{{ t.date[:10] }}_{{ loop.index }}">
                 <td style="font-size:.78rem; color:var(--muted); white-space:nowrap;">{{ t.date[:10] | format_date }}</td>
                 <td>
                   <div class="merchant-name">{{ t.merchant or t.description[:40] }}</div>
                   {% if t.upi_id %}<div class="merchant-sub">{{ t.upi_id }}</div>{% endif %}
                 </td>
                 <td>
-                  <span class="badge" style="background:{{ cat_colors.get(t.category, '#64748b') }}22; color:{{ cat_colors.get(t.category, '#94a3b8') }};">
+                  <span class="cat-badge badge" data-editable="1" title="Click to correct category"
+                        style="cursor:pointer;background:{{ cat_colors.get(t.category, '#64748b') }}22; color:{{ cat_colors.get(t.category, '#94a3b8') }};">
                     {{ t.category or "Other" }}
                   </span>
                 </td>
@@ -865,6 +867,95 @@
 
     </div><!-- /right col -->
   </div><!-- /grid-2 -->
+
+  <!-- ── Spend Forecast card ─────────────────────────────────────────────── -->
+  {% if forecast.available %}
+  <div class="card" style="margin-top:1.5rem;">
+    <div class="card-header">
+      <h2 class="card-title">📈 Spend Forecast — Next Month</h2>
+      <span class="badge {% if forecast.total_delta_pct > 10 %}badge-red{% elif forecast.total_delta_pct < -5 %}badge-green{% else %}badge-muted{% endif %}">
+        {{ "%+.1f"|format(forecast.total_delta_pct) }}% vs last month
+      </span>
+    </div>
+    <p style="font-size:.8rem; color:var(--muted); margin-bottom:1rem;">
+      Linear regression on {{ forecast.months_used }} months of history.
+      Forecast ₹{{ "{:,.0f}".format(forecast.total_forecast) }} vs ₹{{ "{:,.0f}".format(forecast.total_last_month) }} last month.
+    </p>
+    <canvas id="forecastChart" height="90"></canvas>
+    <div class="budget-grid" style="margin-top:1rem;">
+      {% for row in forecast.categories[:6] %}
+      <div class="budget-row">
+        <div class="budget-cat-name">
+          {{ row.category }}
+          <span class="badge badge-{{ 'red' if row.trend == 'up' else 'green' if row.trend == 'down' else 'muted' }}" style="font-size:.65rem; margin-left:4px;">
+            {{ '↑' if row.trend == 'up' else '↓' if row.trend == 'down' else '→' }}
+          </span>
+        </div>
+        <div class="budget-bar-wrap">
+          <div class="budget-bar {% if row.delta_pct > 10 %}over{% elif row.delta_pct < -5 %}ok{% endif %}"
+               style="width:{{ [row.forecast / (forecast.total_forecast or 1) * 100 * 3, 100] | min | round }}%;"></div>
+        </div>
+        <div class="budget-meta">
+          <span>₹{{ "{:,.0f}".format(row.forecast) }}</span>
+          <span class="{{ 'red' if row.delta_pct > 10 else 'green' if row.delta_pct < -5 else '' }}" style="font-size:.7rem;">
+            {{ "%+.0f"|format(row.delta_pct) }}%
+          </span>
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+  </div>
+  {% endif %}
+
+  <!-- ── Cashflow Projection card ─────────────────────────────────────────── -->
+  {% if cashflow.available %}
+  <div class="card" style="margin-top:1.5rem;">
+    <div class="card-header">
+      <h2 class="card-title">💸 30-Day Cashflow Projection</h2>
+      <div style="display:flex; gap:.5rem;">
+        {% if cashflow.critical_days > 0 %}
+        <span class="badge badge-red">{{ cashflow.critical_days }} critical day{{ 's' if cashflow.critical_days != 1 }}</span>
+        {% endif %}
+        {% if cashflow.stress_days > 0 %}
+        <span class="badge badge-yellow">{{ cashflow.stress_days }} stress day{{ 's' if cashflow.stress_days != 1 }}</span>
+        {% endif %}
+        {% if cashflow.stress_days == 0 and cashflow.critical_days == 0 %}
+        <span class="badge badge-green">All clear</span>
+        {% endif %}
+      </div>
+    </div>
+    <div class="kpi-strip" style="gap:.75rem; margin-bottom:1rem;">
+      <div class="kpi-tile" style="flex:1;">
+        <div class="kpi-label">Current Balance</div>
+        <div class="kpi-value green">₹{{ "{:,.0f}".format(cashflow.current_balance) }}</div>
+      </div>
+      <div class="kpi-tile" style="flex:1;">
+        <div class="kpi-label">Avg Daily Spend</div>
+        <div class="kpi-value">₹{{ "{:,.0f}".format(cashflow.avg_daily_spend) }}</div>
+      </div>
+      {% if cashflow.next_salary_day %}
+      <div class="kpi-tile" style="flex:1;">
+        <div class="kpi-label">Salary Day</div>
+        <div class="kpi-value green">{{ cashflow.next_salary_day }}th</div>
+      </div>
+      {% endif %}
+    </div>
+    <canvas id="cashflowChart" height="80"></canvas>
+    {% if cashflow.fixed_outflows %}
+    <div style="margin-top:1rem;">
+      <div class="section-label" style="margin-bottom:.5rem;">Detected Fixed Outflows</div>
+      <div style="display:flex; flex-wrap:wrap; gap:.5rem;">
+        {% for fo in cashflow.fixed_outflows[:6] %}
+        <span class="badge badge-muted" style="font-size:.72rem;">
+          {{ fo.merchant[:20] | title }} · ~{{ fo.day_of_month }}th · ₹{{ "{:,.0f}".format(fo.amount) }}
+        </span>
+        {% endfor %}
+      </div>
+    </div>
+    {% endif %}
+  </div>
+  {% endif %}
+
 </div>
 {% endblock %}
 
@@ -874,6 +965,7 @@
 <script>
   initTabs("charts");
   initTransactionTable();
+  initCategoryCorrections();
   animateRing("score-svg", {{ hs.score }});
 
   buildTrendChart("trendChart",
@@ -895,6 +987,23 @@
     {{ mom.categories | map(attribute='category') | list | tojson }},
     {{ mom.categories | map(attribute='last') | list | tojson }},
     {{ mom.categories | map(attribute='this') | list | tojson }}
+  );
+  {% endif %}
+
+  {% if forecast.available %}
+  buildForecastChart("forecastChart",
+    {{ forecast.categories[:6] | map(attribute='category') | list | tojson }},
+    {{ forecast.categories[:6] | map(attribute='last_month') | list | tojson }},
+    {{ forecast.categories[:6] | map(attribute='forecast') | list | tojson }}
+  );
+  {% endif %}
+
+  {% if cashflow.available %}
+  buildCashflowChart("cashflowChart",
+    {{ cashflow.daily_series | map(attribute='date_label') | list | tojson }},
+    {{ cashflow.daily_series | map(attribute='projected_balance') | list | tojson }},
+    {{ cashflow.daily_series | map(attribute='is_stress') | list | tojson }},
+    {{ cashflow.daily_series | map(attribute='is_critical') | list | tojson }}
   );
   {% endif %}
 

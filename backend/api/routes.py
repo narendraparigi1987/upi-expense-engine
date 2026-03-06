@@ -4,11 +4,14 @@ Routes for the UPI Expense Intelligence Engine.
 GET  /          → upload page
 POST /analyze   → run analysis, return rendered dashboard HTML
 GET  /api/health → JSON health check (keep for dev use)
+
+Analysis pipeline runs in a ThreadPoolExecutor so the FastAPI event loop
+is never blocked by heavy CPU work (ML models, pandas, numpy).
 """
 
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from dataclasses import dataclass
-from typing import Any
 
 from fastapi import APIRouter, Request, UploadFile, File, HTTPException
 from fastapi.responses import HTMLResponse, JSONResponse
@@ -18,7 +21,8 @@ from parsers.pdf_parser import PDFParser
 from parsers.csv_parser import CSVParser
 from engine.categorizer import categorize_transactions
 from engine.subscription_detector import detect_subscriptions, subscription_summary
-from engine.anomaly_detector import detect_anomalies, monthly_spending_patterns, impulse_summary
+from engine.ml_anomaly import detect_anomalies_ml
+from engine.anomaly_detector import monthly_spending_patterns, impulse_summary
 from engine.scorer import calculate_health_score
 from engine.transfer_detector import detect_transfer_loops
 from engine.payday_analyzer import analyze_payday_drain
@@ -27,11 +31,18 @@ from engine.balance_analyzer import analyze_balance_drift
 from engine.mom_deltas import compute_mom_deltas
 from engine.budget_planner import compute_budgets
 from engine.peer_benchmarks import compute_peer_benchmarks
+from engine.spend_forecaster import compute_spend_forecast
+from engine.cashflow_predictor import predict_cashflow
+from engine.merchant_normalizer import normalize_merchants
+from engine.hmm_subscriptions import score_subscription_confidence
 
 router = APIRouter()
 
 BASE_DIR  = Path(__file__).parent.parent
 templates = Jinja2Templates(directory=BASE_DIR / "templates")
+
+# Shared executor — reused across requests (avoids thread-spawn overhead)
+_EXECUTOR = ThreadPoolExecutor(max_workers=4)
 
 # ── Template filters & helpers ────────────────────────────────────────────────
 
@@ -80,6 +91,100 @@ def _ext(filename: str) -> str:
     return filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
 
 
+# ── CPU-bound analysis — runs in thread pool ──────────────────────────────────
+
+def _run_analysis(file_bytes: bytes, ext: str) -> dict:
+    """
+    All CPU-bound work isolated here so it can run in a thread.
+    Returns the full template context dict.
+    """
+    # Parse
+    if ext == "pdf":
+        transactions = PDFParser().parse(file_bytes)
+    else:
+        transactions = CSVParser().parse(file_bytes, f"upload.{ext}")
+
+    if not transactions:
+        raise ValueError("No transactions found in the uploaded file.")
+
+    # Categorize
+    transactions = categorize_transactions(transactions)
+
+    # Merchant normalization (DBSCAN clustering)
+    transactions = normalize_merchants(transactions)
+
+    # Transfer loop detection — must run before income aggregation
+    transactions, transfer_info = detect_transfer_loops(transactions)
+
+    monthly_income = sum(
+        t.amount for t in transactions
+        if t.transaction_type == "credit" and t.category != "Transfer"
+    ) / max(len(set(t.date.strftime("%Y-%m") for t in transactions)), 1)
+
+    # Core engines
+    subscriptions  = detect_subscriptions(transactions)
+    subscriptions  = score_subscription_confidence(subscriptions)   # HMM scoring
+    sub_sum        = subscription_summary(subscriptions, monthly_income)
+    anomalies      = detect_anomalies_ml(transactions)              # Isolation Forest
+    monthly_pats   = monthly_spending_patterns(transactions)
+    health         = calculate_health_score(transactions, subscriptions, anomalies, monthly_pats)
+
+    # Extended engines
+    payday         = analyze_payday_drain(transactions)
+    habits         = detect_recurring_habits(transactions)
+    habits_sum     = habits_summary(habits, monthly_income)
+    balance_drift  = analyze_balance_drift(transactions)
+    mom            = compute_mom_deltas(transactions)
+    budgets        = compute_budgets(transactions)
+    benchmarks     = compute_peer_benchmarks(transactions, monthly_income)
+
+    # New ML engines
+    forecast       = compute_spend_forecast(transactions)
+    cashflow       = predict_cashflow(transactions)
+
+    # Serialise
+    txn_list   = [_ser_txn(t) for t in transactions]
+    sub_list   = [_ser_sub(s) for s in subscriptions]
+    real_anomalies     = [a for a in anomalies if a.confidence >= 0.35]
+    low_conf_anomalies = [a for a in anomalies if a.confidence < 0.35]
+    anom_list     = [_ser_anom(a) for a in real_anomalies[:20]]
+    anom_list_low = [_ser_anom(a) for a in low_conf_anomalies[:10]]
+
+    data       = {"transaction_count": len(transactions), "transactions": txn_list}
+    subs       = {"summary": sub_sum, "list": sub_list}
+    hs         = _ser_health(health)
+    chart_data = _build_chart_data(monthly_pats)
+    categories = sorted({t["category"] for t in txn_list if t["category"]})
+    impulse    = impulse_summary(transactions, anomalies)
+    habit_list = [_ser_habit(h) for h in habits[:10]]
+
+    return {
+        "data":             data,
+        "subs":             subs,
+        "anomalies":        anom_list,
+        "anomalies_low":    anom_list_low,
+        "hs":               hs,
+        "chart_data":       chart_data,
+        "categories":       categories,
+        "impulse":          impulse,
+        "transfer_info":    transfer_info,
+        "payday":           payday,
+        "habits":           habit_list,
+        "habits_summary":   habits_sum,
+        "balance_drift":    balance_drift,
+        "mom":              mom,
+        "budgets":          budgets,
+        "benchmarks":       benchmarks,
+        "forecast":         forecast,
+        "cashflow":         cashflow,
+        "grade_color":      GRADE_COLORS.get(hs["grade"], "#94a3b8"),
+        "grade_colors":     GRADE_COLORS,
+        "cat_colors":       CAT_COLORS,
+        "dim_icons":        DIM_ICONS,
+        "anomaly_labels":   ANOMALY_LABELS,
+    }
+
+
 # ── Routes ────────────────────────────────────────────────────────────────────
 
 @router.get("/", response_class=HTMLResponse)
@@ -102,94 +207,21 @@ async def analyze_statement(request: Request, file: UploadFile = File(...)):
     if len(file_bytes) > MAX_FILE_SIZE:
         raise HTTPException(status_code=413, detail="File too large (max 20MB).")
 
-    # ── Parse ────────────────────────────────────────────────────────────────
+    loop = asyncio.get_event_loop()
     try:
-        if ext == "pdf":
-            transactions = PDFParser().parse(file_bytes)
-        else:
-            transactions = CSVParser().parse(file_bytes, filename)
+        ctx = await loop.run_in_executor(_EXECUTOR, _run_analysis, file_bytes, ext)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
     except Exception as e:
-        raise HTTPException(status_code=422, detail=f"Could not parse statement: {e}")
+        raise HTTPException(status_code=422, detail=f"Could not analyse statement: {e}")
 
-    if not transactions:
-        raise HTTPException(
-            status_code=422,
-            detail="No transactions found. Check the file format or upload a supported bank statement.",
-        )
-
-    # ── Analysis pipeline ────────────────────────────────────────────────────
-    transactions = categorize_transactions(transactions)
-
-    # 1. Transfer loop detection — must run before income/expense aggregation
-    transactions, transfer_info = detect_transfer_loops(transactions)
-
-    monthly_income = sum(
-        t.amount for t in transactions
-        if t.transaction_type == "credit" and t.category != "Transfer"
-    ) / max(len(set(t.date.strftime("%Y-%m") for t in transactions)), 1)
-
-    subscriptions  = detect_subscriptions(transactions)
-    sub_sum        = subscription_summary(subscriptions, monthly_income)
-    anomalies      = detect_anomalies(transactions)
-    monthly_pats   = monthly_spending_patterns(transactions)
-    health         = calculate_health_score(transactions, subscriptions, anomalies, monthly_pats)
-
-    # 2. New engines
-    payday         = analyze_payday_drain(transactions)
-    habits         = detect_recurring_habits(transactions)
-    habits_sum     = habits_summary(habits, monthly_income)
-    balance_drift  = analyze_balance_drift(transactions)
-    mom            = compute_mom_deltas(transactions)
-    budgets        = compute_budgets(transactions)
-    benchmarks     = compute_peer_benchmarks(transactions, monthly_income)
-
-    # ── Serialise for template ────────────────────────────────────────────────
-    txn_list  = [_ser_txn(t) for t in transactions]
-    sub_list  = [_ser_sub(s) for s in subscriptions]
-    # Split anomalies by confidence: real (≥0.35) shown first, artifacts below threshold
-    real_anomalies    = [a for a in anomalies if a.confidence >= 0.35]
-    low_conf_anomalies = [a for a in anomalies if a.confidence < 0.35]
-    anom_list         = [_ser_anom(a) for a in real_anomalies[:20]]
-    anom_list_low     = [_ser_anom(a) for a in low_conf_anomalies[:10]]
-
-    data = {"transaction_count": len(transactions), "transactions": txn_list}
-    subs = {"summary": sub_sum, "list": sub_list}
-    hs   = _ser_health(health)
-
-    chart_data = _build_chart_data(monthly_pats)
-    categories = sorted({t["category"] for t in txn_list if t["category"]})
-    impulse    = impulse_summary(transactions, anomalies)
-    habit_list = [_ser_habit(h) for h in habits[:10]]
-
-    return templates.TemplateResponse("dashboard.html", {
-        "request":          request,
-        "data":             data,
-        "subs":             subs,
-        "anomalies":        anom_list,
-        "anomalies_low":    anom_list_low,
-        "hs":               hs,
-        "chart_data":       chart_data,
-        "categories":       categories,
-        "impulse":          impulse,
-        "transfer_info":    transfer_info,
-        "payday":           payday,
-        "habits":           habit_list,
-        "habits_summary":   habits_sum,
-        "balance_drift":    balance_drift,
-        "mom":              mom,
-        "budgets":          budgets,
-        "benchmarks":       benchmarks,
-        "grade_color":      GRADE_COLORS.get(hs["grade"], "#94a3b8"),
-        "grade_colors":     GRADE_COLORS,
-        "cat_colors":       CAT_COLORS,
-        "dim_icons":        DIM_ICONS,
-        "anomaly_labels":   ANOMALY_LABELS,
-    })
+    ctx["request"] = request
+    return templates.TemplateResponse("dashboard.html", ctx)
 
 
 @router.get("/api/health")
 def health_check():
-    return {"status": "ok", "version": "1.0.0"}
+    return {"status": "ok", "version": "2.0.0"}
 
 
 # ── Serialisers ───────────────────────────────────────────────────────────────
@@ -222,6 +254,8 @@ def _ser_sub(s) -> dict:
         "has_price_increase": s.has_price_increase,
         "price_increase_pct": s.price_increase_pct,
         "occurrences":        len(s.amounts),
+        "hmm_confidence":     getattr(s, "hmm_confidence", None),
+        "hmm_state":          getattr(s, "hmm_state", None),
     }
 
 
@@ -278,12 +312,10 @@ def _ser_health(h) -> dict:
 
 
 def _build_chart_data(monthly_pats) -> dict:
-    """Prepare chart-ready data for JS injection."""
-    labels      = [m.month[5:] for m in monthly_pats]  # "03" from "2024-03"
-    values      = [m.total_spend for m in monthly_pats]
-    anomalies   = [bool(m.anomalous_months) for m in monthly_pats]
+    labels    = [m.month[5:] for m in monthly_pats]
+    values    = [m.total_spend for m in monthly_pats]
+    anomalies = [bool(m.anomalous_months) for m in monthly_pats]
 
-    # Pie: aggregate all category totals
     cat_totals: dict[str, float] = {}
     for m in monthly_pats:
         for cat, amt in m.category_breakdown.items():
@@ -293,7 +325,6 @@ def _build_chart_data(monthly_pats) -> dict:
     pie_labels  = [c[0] for c in sorted_cats]
     pie_values  = [round(c[1], 2) for c in sorted_cats]
 
-    # Stacked bar: last 6 months
     last6   = monthly_pats[-6:]
     s_labels = [m.month[5:] for m in last6]
     all_cats = list({cat for m in last6 for cat in m.category_breakdown})

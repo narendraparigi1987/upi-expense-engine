@@ -447,9 +447,34 @@ class TransactionCategorizer:
         except ImportError:
             pass  # scikit-learn not available, will skip NLP step
 
+    def _load_corrections(self) -> dict:
+        """Load user-confirmed category overrides from disk (created by /api/recategorize)."""
+        from pathlib import Path
+        import json
+        corrections_path = Path(__file__).parent.parent / "category_corrections.json"
+        if corrections_path.exists():
+            try:
+                return json.loads(corrections_path.read_text())
+            except Exception:
+                pass
+        return {}
+
     def categorize(self, description: str, upi_id: Optional[str] = None) -> CategorizationResult:
         merchant = self._extract_merchant(description, upi_id)
         desc_lower = description.lower()
+
+        # 0. User corrections (highest priority — personalised overrides)
+        corrections = self._load_corrections()
+        if corrections:
+            merchant_key = merchant.lower().strip()
+            if merchant_key in corrections:
+                return CategorizationResult(
+                    category=corrections[merchant_key],
+                    subcategory=None,
+                    merchant=merchant,
+                    confidence=1.0,
+                    method="correction",
+                )
 
         # 1. UPI ID lookup
         if upi_id:
@@ -475,7 +500,22 @@ class TransactionCategorizer:
                     method="keyword",
                 )
 
-        # 3. TF-IDF NLP similarity
+        # 3a. Sentence-transformer embeddings (when USE_EMBEDDINGS=true)
+        try:
+            from engine.embedding_categorizer import embed_categorize
+            emb = embed_categorize(desc_lower, merchant)
+            if emb:
+                return CategorizationResult(
+                    category=emb[0],
+                    subcategory=None,
+                    merchant=merchant,
+                    confidence=emb[1],
+                    method="embedding",
+                )
+        except Exception:
+            pass
+
+        # 3b. TF-IDF NLP similarity (fallback when embeddings off)
         if self._vectorizer is not None:
             result = self._nlp_categorize(desc_lower, merchant)
             if result and result.confidence >= 0.4:
