@@ -422,32 +422,68 @@ class TransactionCategorizer:
         self._vectorizer = None
         self._tfidf_matrix = None
         self._tfidf_labels: list[str] = []
+        self._nb_classifier = None   # MultinomialNB trained on keyword corpus
         self._llm_client = None
-        self._build_tfidf_index()
+        self._corrections: dict = self._load_corrections()   # cached once at init
+        self._build_nlp_models()
 
-    def _build_tfidf_index(self):
-        """Build TF-IDF index from category keyword exemplars."""
+    def _build_nlp_models(self):
+        """
+        Build two complementary NLP classifiers from the category keyword corpus:
+
+        1. MultinomialNB — treats each keyword as a separate training document,
+           giving the model ~10× more training signal than a single concatenated
+           string per category.  Handles novel merchant names well via term
+           frequency evidence.
+
+        2. TF-IDF cosine similarity — kept as a fallback when NB confidence is
+           low (< 0.55), because cosine on a single pooled exemplar still catches
+           partial matches that NB misses.
+        """
         try:
             from sklearn.feature_extraction.text import TfidfVectorizer
             from sklearn.metrics.pairwise import cosine_similarity
+            from sklearn.naive_bayes import MultinomialNB
+            from sklearn.pipeline import Pipeline
             import numpy as np
 
             self._cosine_similarity = cosine_similarity
             self._np = np
 
-            docs = []
-            labels = []
-            for category, keywords in CATEGORIES.items():
-                docs.append(" ".join(keywords))
-                labels.append(category)
+            # ── NB: one document per keyword ────────────────────────────────
+            nb_docs, nb_labels = [], []
+            for cat, keywords in CATEGORIES.items():
+                for kw in keywords:
+                    nb_docs.append(kw)
+                    nb_labels.append(cat)
+
+            self._nb_pipeline = Pipeline([
+                ("tfidf", TfidfVectorizer(
+                    ngram_range=(1, 2),
+                    min_df=1,
+                    sublinear_tf=True,
+                    analyzer="char_wb",  # character n-grams handle spelling variants
+                )),
+                ("nb", MultinomialNB(alpha=0.5)),
+            ])
+            self._nb_pipeline.fit(nb_docs, nb_labels)
+            self._nb_classes = list(self._nb_pipeline.classes_)
+
+            # ── TF-IDF cosine: one pooled doc per category ───────────────────
+            tfidf_docs, tfidf_labels = [], []
+            for cat, keywords in CATEGORIES.items():
+                tfidf_docs.append(" ".join(keywords))
+                tfidf_labels.append(cat)
 
             self._vectorizer = TfidfVectorizer(ngram_range=(1, 2), min_df=1)
-            self._tfidf_matrix = self._vectorizer.fit_transform(docs)
-            self._tfidf_labels = labels
-        except ImportError:
-            pass  # scikit-learn not available, will skip NLP step
+            self._tfidf_matrix = self._vectorizer.fit_transform(tfidf_docs)
+            self._tfidf_labels = tfidf_labels
 
-    def _load_corrections(self) -> dict:
+        except ImportError:
+            pass  # scikit-learn not available — falls through to LLM
+
+    @staticmethod
+    def _load_corrections() -> dict:
         """Load user-confirmed category overrides from disk (created by /api/recategorize)."""
         from pathlib import Path
         import json
@@ -464,12 +500,11 @@ class TransactionCategorizer:
         desc_lower = description.lower()
 
         # 0. User corrections (highest priority — personalised overrides)
-        corrections = self._load_corrections()
-        if corrections:
+        if self._corrections:
             merchant_key = merchant.lower().strip()
-            if merchant_key in corrections:
+            if merchant_key in self._corrections:
                 return CategorizationResult(
-                    category=corrections[merchant_key],
+                    category=self._corrections[merchant_key],
                     subcategory=None,
                     merchant=merchant,
                     confidence=1.0,
@@ -500,10 +535,27 @@ class TransactionCategorizer:
                     method="keyword",
                 )
 
-        # 3. TF-IDF NLP similarity
+        # 3a. MultinomialNB classifier (character n-gram, per-keyword training)
+        if self._nb_pipeline is not None:
+            try:
+                probs = self._nb_pipeline.predict_proba([desc_lower])[0]
+                best_idx = int(self._np.argmax(probs))
+                nb_conf = float(probs[best_idx])
+                if nb_conf >= 0.55:
+                    return CategorizationResult(
+                        category=self._nb_classes[best_idx],
+                        subcategory=None,
+                        merchant=merchant,
+                        confidence=round(nb_conf, 3),
+                        method="nb",
+                    )
+            except Exception:
+                pass
+
+        # 3b. TF-IDF cosine similarity (pooled exemplar — fallback)
         if self._vectorizer is not None:
             result = self._nlp_categorize(desc_lower, merchant)
-            if result and result.confidence >= 0.4:
+            if result and result.confidence >= 0.35:
                 return result
 
         # 4. LLM fallback

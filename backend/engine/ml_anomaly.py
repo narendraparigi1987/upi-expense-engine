@@ -206,9 +206,11 @@ def detect_anomalies_ml(transactions) -> list[SpendAnomaly]:
     _detect_frequency_bursts(debits, anomalies)
     _detect_weekend_spikes(debits, anomalies)
 
-    # Compute confidence for every anomaly
+    # Compute confidence and attach z_score for dashboard context line
     for tid, a in anomalies.items():
-        a.confidence = _compute_confidence(a, z_scores.get(tid, 0.0))
+        z = z_scores.get(tid, 0.0)
+        a.confidence = _compute_confidence(a, z)
+        a.z_score = round(z, 1)
 
     return sorted(
         anomalies.values(),

@@ -44,6 +44,7 @@ class SpendAnomaly:
     severity: str             # "low" | "medium" | "high"
     context: str
     confidence: float = 1.0   # 0–1; low = likely a CSV artifact (12:00 AM, no time data)
+    z_score: float = 0.0      # relative to category mean; used in dashboard context line
 
 
 @dataclass

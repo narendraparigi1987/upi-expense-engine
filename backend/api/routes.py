@@ -260,6 +260,7 @@ def _ser_anom(a) -> dict:
         "severity":      a.severity,
         "context":       a.context.strip(),
         "confidence":    a.confidence,
+        "z_score":       a.z_score,
     }
 
 

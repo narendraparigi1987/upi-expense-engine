@@ -15,9 +15,7 @@ pdf2image==1.17.0
 openpyxl==3.1.5
 
 # ── ML improvements (all optional — app degrades gracefully without them) ──
-# Persistent async sessions
-aiosqlite>=0.20.0
 # HMM subscription confidence scoring
 hmmlearn>=0.3.0
-# Sentence-transformer embeddings (enable via USE_EMBEDDINGS=true in .env)
-# sentence-transformers>=3.0.0  # uncomment to enable; downloads ~90MB model on first run
+# Holt exponential smoothing for spend forecasting
+statsmodels>=0.14.0
