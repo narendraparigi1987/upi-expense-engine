@@ -496,10 +496,10 @@
           <table>
             <thead>
               <tr>
-                <th>Date</th>
+                <th data-sort="date" style="cursor:pointer">Date <span class="sort-arrow"></span></th>
                 <th>Merchant</th>
                 <th>Category</th>
-                <th style="text-align:right;">Amount</th>
+                <th data-sort="amount" style="cursor:pointer;text-align:right;">Amount <span class="sort-arrow"></span></th>
               </tr>
             </thead>
             <tbody id="txn-tbody">
@@ -508,6 +508,8 @@
                   data-desc="{{ t.description | lower }}"
                   data-category="{{ t.category or '' }}"
                   data-type="{{ t.type }}"
+                  data-amount="{{ t.amount }}"
+                  data-date="{{ t.date[:10] }}"
                   data-txn-id="{{ t.date[:10] }}_{{ loop.index }}">
                 <td style="font-size:.78rem; color:var(--muted); white-space:nowrap;">{{ t.date[:10] | format_date }}</td>
                 <td>
@@ -627,28 +629,32 @@
       : "Show " + extra.querySelectorAll(".item-row").length + " more ↓";
   }
 
-  // ── CSV Export ──────────────────────────────────────────────────────────
+  // ── CSV Export (client-side — no server round-trip) ─────────────────────
   function exportCSV() {
     const transactions = {{ data.transactions | tojson }};
-    fetch("/api/export-csv", {
-      method: "POST",
-      headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({transactions}),
-    })
-    .then(r => r.blob())
-    .then(blob => {
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url; a.download = "transactions.csv"; a.click();
-      URL.revokeObjectURL(url);
+    const cols = ["date","merchant","category","type","amount","upi_id","description"];
+    const rows = [cols.join(",")];
+    transactions.forEach(t => {
+      rows.push(cols.map(c => {
+        const v = (t[c] ?? "").toString().replace(/"/g, '""');
+        return v.includes(",") || v.includes('"') || v.includes("\n") ? `"${v}"` : v;
+      }).join(","));
     });
+    const blob = new Blob([rows.join("\n")], {type: "text/csv"});
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url; a.download = "transactions.csv"; a.click();
+    URL.revokeObjectURL(url);
   }
 
   // ── AI Coach ────────────────────────────────────────────────────────────
   const _COACH_CTX = {
-    hs:   {{ hs | tojson }},
-    mom:  {{ mom | tojson }},
-    subs: {{ subs | tojson }},
+    hs:             {{ hs | tojson }},
+    mom:            {{ mom | tojson }},
+    subs:           {{ subs | tojson }},
+    top_categories: {{ hs.top_categories | tojson }},
+    impulse:        {{ impulse | tojson }},
+    cashflow:       {{ cashflow | tojson }},
   };
 
   function sendCoachMessage() {
