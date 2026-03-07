@@ -78,7 +78,7 @@ function initTabs(groupId) {
   });
 }
 
-// ─── Transaction table filter + pagination ───────────────────────────────────
+// ─── Transaction table filter + pagination + sort ────────────────────────────
 
 function initTransactionTable() {
   const tbody   = document.getElementById("txn-tbody");
@@ -96,6 +96,8 @@ function initTransactionTable() {
   const PAGE = 15;
   let page = 0;
   let visible = rows;
+  let sortKey  = null;   // "date" | "amount"
+  let sortAsc  = true;
 
   function filter() {
     const q    = (search?.value || "").toLowerCase();
@@ -107,8 +109,23 @@ function initTransactionTable() {
       const matchQ    = !q   || r.dataset.merchant.toLowerCase().includes(q) || r.dataset.desc.toLowerCase().includes(q);
       return matchCat && matchType && matchQ;
     });
+    if (sortKey) applySort();
     page = 0;
     render();
+  }
+
+  function applySort() {
+    visible.sort((a, b) => {
+      let av, bv;
+      if (sortKey === "amount") {
+        av = parseFloat(a.dataset.amount || 0);
+        bv = parseFloat(b.dataset.amount || 0);
+      } else {
+        av = a.dataset.date || "";
+        bv = b.dataset.date || "";
+      }
+      return sortAsc ? (av > bv ? 1 : -1) : (av < bv ? 1 : -1);
+    });
   }
 
   function render() {
@@ -121,7 +138,29 @@ function initTransactionTable() {
     if (pageInfo) pageInfo.textContent = `Page ${page + 1} of ${total}`;
     if (prevBtn)  prevBtn.disabled = page === 0;
     if (nextBtn)  nextBtn.disabled = page >= total - 1;
+    // Update sort arrows
+    document.querySelectorAll("th[data-sort]").forEach((th) => {
+      const arrow = th.querySelector(".sort-arrow");
+      if (!arrow) return;
+      arrow.textContent = th.dataset.sort === sortKey ? (sortAsc ? " ↑" : " ↓") : " ↕";
+    });
   }
+
+  // Sort header clicks
+  document.querySelectorAll("th[data-sort]").forEach((th) => {
+    th.addEventListener("click", () => {
+      if (sortKey === th.dataset.sort) {
+        sortAsc = !sortAsc;
+      } else {
+        sortKey = th.dataset.sort;
+        sortAsc = th.dataset.sort === "date";  // date defaults asc, amount defaults desc
+        if (th.dataset.sort === "amount") sortAsc = false;
+      }
+      applySort();
+      page = 0;
+      render();
+    });
+  });
 
   search?.addEventListener("input", filter);
   catSel?.addEventListener("change", filter);
@@ -154,13 +193,10 @@ function _openCatPicker(badge, merchant, txnId) {
   document.querySelector(".cat-picker-dropdown")?.remove();
   const dd = document.createElement("div");
   dd.className = "cat-picker-dropdown";
-  dd.style.cssText = "position:fixed;z-index:9999;background:#1a1d2e;border:1px solid #2d3154;border-radius:8px;padding:4px;min-width:160px;box-shadow:0 8px 24px rgba(0,0,0,.5)";
   ALL_CATEGORIES.forEach((cat) => {
     const item = document.createElement("div");
+    item.className = "cat-picker-item";
     item.textContent = cat;
-    item.style.cssText = "padding:6px 10px;cursor:pointer;font-size:12px;color:#e2e8f0;border-radius:4px";
-    item.addEventListener("mouseenter", () => { item.style.background = "#2d3154"; });
-    item.addEventListener("mouseleave", () => { item.style.background = "transparent"; });
     item.addEventListener("click", () => { _applyCorrection(merchant, txnId, cat, badge); dd.remove(); });
     dd.appendChild(item);
   });
@@ -333,7 +369,7 @@ function buildPieChart(canvasId, labels, data) {
   const ctx = document.getElementById(canvasId);
   if (!ctx) return;
 
-  new Chart(ctx, {
+  const chart = new Chart(ctx, {
     type: "doughnut",
     data: {
       labels,
@@ -355,8 +391,20 @@ function buildPieChart(canvasId, labels, data) {
           },
         },
       },
+      onClick: (_evt, elements) => {
+        if (!elements.length) return;
+        const cat = labels[elements[0].index];
+        const sel = document.getElementById("txn-cat");
+        if (sel) {
+          sel.value = cat;
+          sel.dispatchEvent(new Event("change"));
+          document.getElementById("txn-tbody")?.closest("section")
+            ?.scrollIntoView({behavior: "smooth", block: "start"});
+        }
+      },
     },
   });
+  return chart;
 }
 
 function buildStackedBar(canvasId, labels, datasets) {

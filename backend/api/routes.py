@@ -10,6 +10,8 @@ is never blocked by heavy CPU work (ML models, pandas, numpy).
 """
 
 import asyncio
+import json
+import logging
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -25,16 +27,14 @@ from engine.ml_anomaly import detect_anomalies_ml
 from engine.anomaly_detector import monthly_spending_patterns, impulse_summary
 from engine.scorer import calculate_health_score
 from engine.transfer_detector import detect_transfer_loops
-from engine.payday_analyzer import analyze_payday_drain
-from engine.recurring_habits import detect_recurring_habits, habits_summary
-from engine.balance_analyzer import analyze_balance_drift
 from engine.mom_deltas import compute_mom_deltas
 from engine.budget_planner import compute_budgets
-from engine.peer_benchmarks import compute_peer_benchmarks
 from engine.spend_forecaster import compute_spend_forecast
 from engine.cashflow_predictor import predict_cashflow
 from engine.merchant_normalizer import normalize_merchants
 from engine.hmm_subscriptions import score_subscription_confidence
+
+log = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -110,45 +110,98 @@ def _run_analysis(file_bytes: bytes, ext: str) -> dict:
     # Categorize
     transactions = categorize_transactions(transactions)
 
+    # Apply persistent category corrections (stored via /api/recategorize)
+    _corrections_path = Path(__file__).parent.parent / "category_corrections.json"
+    if _corrections_path.exists():
+        try:
+            corrections = json.loads(_corrections_path.read_text())
+            for txn in transactions:
+                key = (txn.merchant or "").lower().strip()
+                if key and key in corrections:
+                    txn.category = corrections[key]
+        except Exception:
+            pass
+
     # Merchant normalization (DBSCAN clustering)
-    transactions = normalize_merchants(transactions)
+    try:
+        transactions = normalize_merchants(transactions)
+    except Exception as e:
+        log.warning("normalize_merchants failed: %s", e)
 
     # Transfer loop detection — must run before income aggregation
-    transactions, transfer_info = detect_transfer_loops(transactions)
+    transfer_info = {}
+    try:
+        transactions, transfer_info = detect_transfer_loops(transactions)
+    except Exception as e:
+        log.warning("detect_transfer_loops failed: %s", e)
 
     monthly_income = sum(
         t.amount for t in transactions
         if t.transaction_type == "credit" and t.category != "Transfer"
     ) / max(len(set(t.date.strftime("%Y-%m") for t in transactions)), 1)
 
-    # Core engines
-    subscriptions  = detect_subscriptions(transactions)
-    subscriptions  = score_subscription_confidence(subscriptions)   # HMM scoring
-    sub_sum        = subscription_summary(subscriptions, monthly_income)
-    anomalies      = detect_anomalies_ml(transactions)              # Isolation Forest
-    monthly_pats   = monthly_spending_patterns(transactions)
-    health         = calculate_health_score(transactions, subscriptions, anomalies, monthly_pats)
+    # Core engines — each isolated so one failure doesn't kill the whole report
+    subscriptions = []
+    try:
+        subscriptions = detect_subscriptions(transactions)
+        subscriptions = score_subscription_confidence(subscriptions)
+    except Exception as e:
+        log.warning("subscription detection failed: %s", e)
 
-    # Extended engines
-    payday         = analyze_payday_drain(transactions)
-    habits         = detect_recurring_habits(transactions)
-    habits_sum     = habits_summary(habits, monthly_income)
-    balance_drift  = analyze_balance_drift(transactions)
-    mom            = compute_mom_deltas(transactions)
-    budgets        = compute_budgets(transactions)
-    benchmarks     = compute_peer_benchmarks(transactions, monthly_income)
+    sub_sum = {}
+    try:
+        sub_sum = subscription_summary(subscriptions, monthly_income)
+    except Exception as e:
+        log.warning("subscription_summary failed: %s", e)
 
-    # New ML engines
-    forecast       = compute_spend_forecast(transactions)
-    cashflow       = predict_cashflow(transactions)
+    anomalies = []
+    try:
+        anomalies = detect_anomalies_ml(transactions)
+    except Exception as e:
+        log.warning("detect_anomalies_ml failed: %s", e)
+
+    monthly_pats = []
+    try:
+        monthly_pats = monthly_spending_patterns(transactions)
+    except Exception as e:
+        log.warning("monthly_spending_patterns failed: %s", e)
+
+    health = None
+    try:
+        health = calculate_health_score(transactions, subscriptions, anomalies, monthly_pats)
+    except Exception as e:
+        log.warning("calculate_health_score failed: %s", e)
+        raise ValueError(f"Health score calculation failed: {e}") from e
+
+    mom = {"available": False}
+    try:
+        mom = compute_mom_deltas(transactions)
+    except Exception as e:
+        log.warning("compute_mom_deltas failed: %s", e)
+
+    budgets = {}
+    try:
+        budgets = compute_budgets(transactions)
+    except Exception as e:
+        log.warning("compute_budgets failed: %s", e)
+
+    forecast = {}
+    try:
+        forecast = compute_spend_forecast(transactions)
+    except Exception as e:
+        log.warning("compute_spend_forecast failed: %s", e)
+
+    cashflow = {}
+    try:
+        cashflow = predict_cashflow(transactions)
+    except Exception as e:
+        log.warning("predict_cashflow failed: %s", e)
 
     # Serialise
     txn_list   = [_ser_txn(t) for t in transactions]
     sub_list   = [_ser_sub(s) for s in subscriptions]
-    real_anomalies     = [a for a in anomalies if a.confidence >= 0.35]
-    low_conf_anomalies = [a for a in anomalies if a.confidence < 0.35]
-    anom_list     = [_ser_anom(a) for a in real_anomalies[:20]]
-    anom_list_low = [_ser_anom(a) for a in low_conf_anomalies[:10]]
+    real_anomalies = [a for a in anomalies if a.confidence >= 0.35]
+    anom_list      = [_ser_anom(a) for a in real_anomalies[:20]]
 
     data       = {"transaction_count": len(transactions), "transactions": txn_list}
     subs       = {"summary": sub_sum, "list": sub_list}
@@ -156,25 +209,18 @@ def _run_analysis(file_bytes: bytes, ext: str) -> dict:
     chart_data = _build_chart_data(monthly_pats)
     categories = sorted({t["category"] for t in txn_list if t["category"]})
     impulse    = impulse_summary(transactions, anomalies)
-    habit_list = [_ser_habit(h) for h in habits[:10]]
 
     return {
         "data":             data,
         "subs":             subs,
         "anomalies":        anom_list,
-        "anomalies_low":    anom_list_low,
         "hs":               hs,
         "chart_data":       chart_data,
         "categories":       categories,
         "impulse":          impulse,
         "transfer_info":    transfer_info,
-        "payday":           payday,
-        "habits":           habit_list,
-        "habits_summary":   habits_sum,
-        "balance_drift":    balance_drift,
         "mom":              mom,
         "budgets":          budgets,
-        "benchmarks":       benchmarks,
         "forecast":         forecast,
         "cashflow":         cashflow,
         "grade_color":      GRADE_COLORS.get(hs["grade"], "#94a3b8"),
@@ -269,20 +315,7 @@ def _ser_anom(a) -> dict:
         "severity":      a.severity,
         "context":       a.context.strip(),
         "confidence":    a.confidence,
-    }
-
-
-def _ser_habit(h) -> dict:
-    return {
-        "merchant":          h.merchant,
-        "category":          h.category,
-        "occurrences":       h.occurrences,
-        "avg_amount":        h.avg_amount,
-        "total_spent":       h.total_spent,
-        "avg_interval_days": h.avg_interval_days,
-        "last_seen":         h.last_seen.strftime("%-d %b"),
-        "habit_type":        h.habit_type,
-        "example_dates":     h.example_dates,
+        "z_score":       a.z_score,
     }
 
 

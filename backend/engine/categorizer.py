@@ -2,10 +2,12 @@
 Transaction categorization engine.
 
 Pipeline:
-  1. Keyword/regex rules  →  fast, high-confidence
-  2. Merchant name lookup →  normalize known UPI merchant IDs
-  3. TF-IDF + cosine sim  →  NLP similarity to category exemplars
-  4. LLM fallback         →  Claude for ambiguous/novel merchants
+  1. Keyword/regex rules          →  fast, high-confidence
+  2. Merchant name lookup         →  normalize known UPI merchant IDs
+  3a. MultinomialNB char-ngram    →  per-keyword trained classifier
+  3b. TF-IDF cosine similarity    →  pooled exemplar fallback
+  3c. Sentence-transformer embed  →  semantic similarity (if available)
+  4.  LLM fallback                →  Claude for truly ambiguous cases
 """
 
 import re
@@ -417,37 +419,137 @@ class CategorizationResult:
     method: str        # "keyword" | "upi_id" | "nlp" | "llm"
 
 
+def _build_embedding_index():
+    """
+    Build sentence-transformer category prototype embeddings.
+
+    Uses paraphrase-MiniLM-L6-v2 (~90 MB, downloaded once to ~/.cache/torch).
+    Returns (model, labels, embeddings) or None if unavailable.
+    Cached globally so the model loads only once per process.
+    """
+    try:
+        from sentence_transformers import SentenceTransformer
+        import numpy as np
+
+        model = SentenceTransformer("paraphrase-MiniLM-L6-v2")
+        labels = list(CATEGORIES.keys())
+        # Richer prototype: up to 40 keywords joined as a sentence
+        docs = [" ".join(CATEGORIES[cat][:40]) for cat in labels]
+        embeddings = model.encode(docs, convert_to_numpy=True, normalize_embeddings=True)
+        return model, labels, embeddings
+    except Exception:
+        return None
+
+
+# Module-level cache — loaded once on first use, None if unavailable
+_EMBED_INDEX = None
+_EMBED_LOADED = False   # sentinel: have we tried to load yet?
+
+
+def _get_embedding_index():
+    """Lazy-load the embedding index once per process."""
+    global _EMBED_INDEX, _EMBED_LOADED
+    if not _EMBED_LOADED:
+        _EMBED_LOADED = True
+        _EMBED_INDEX = _build_embedding_index()
+    return _EMBED_INDEX
+
+
+def _embed_categorize(description: str, merchant: str, threshold: float = 0.38):
+    """
+    Semantic nearest-neighbour categorisation using sentence-transformers.
+
+    Returns (category, confidence) or None if the model is unavailable
+    or the best cosine similarity is below `threshold`.
+    """
+    index = _get_embedding_index()
+    if index is None:
+        return None
+    model, labels, cat_embeddings = index
+    try:
+        import numpy as np
+        query = model.encode(
+            [f"{merchant} {description}"],
+            convert_to_numpy=True,
+            normalize_embeddings=True,
+        )
+        sims = (query @ cat_embeddings.T).flatten()
+        best_i = int(sims.argmax())
+        best_sim = float(sims[best_i])
+        if best_sim < threshold:
+            return None
+        return labels[best_i], round(best_sim, 3)
+    except Exception:
+        return None
+
+
 class TransactionCategorizer:
     def __init__(self):
         self._vectorizer = None
         self._tfidf_matrix = None
         self._tfidf_labels: list[str] = []
+        self._nb_classifier = None   # MultinomialNB trained on keyword corpus
         self._llm_client = None
-        self._build_tfidf_index()
+        self._corrections: dict = self._load_corrections()   # cached once at init
+        self._build_nlp_models()
 
-    def _build_tfidf_index(self):
-        """Build TF-IDF index from category keyword exemplars."""
+    def _build_nlp_models(self):
+        """
+        Build two complementary NLP classifiers from the category keyword corpus:
+
+        1. MultinomialNB — treats each keyword as a separate training document,
+           giving the model ~10× more training signal than a single concatenated
+           string per category.  Handles novel merchant names well via term
+           frequency evidence.
+
+        2. TF-IDF cosine similarity — kept as a fallback when NB confidence is
+           low (< 0.55), because cosine on a single pooled exemplar still catches
+           partial matches that NB misses.
+        """
         try:
             from sklearn.feature_extraction.text import TfidfVectorizer
             from sklearn.metrics.pairwise import cosine_similarity
+            from sklearn.naive_bayes import MultinomialNB
+            from sklearn.pipeline import Pipeline
             import numpy as np
 
             self._cosine_similarity = cosine_similarity
             self._np = np
 
-            docs = []
-            labels = []
-            for category, keywords in CATEGORIES.items():
-                docs.append(" ".join(keywords))
-                labels.append(category)
+            # ── NB: one document per keyword ────────────────────────────────
+            nb_docs, nb_labels = [], []
+            for cat, keywords in CATEGORIES.items():
+                for kw in keywords:
+                    nb_docs.append(kw)
+                    nb_labels.append(cat)
+
+            self._nb_pipeline = Pipeline([
+                ("tfidf", TfidfVectorizer(
+                    ngram_range=(1, 2),
+                    min_df=1,
+                    sublinear_tf=True,
+                    analyzer="char_wb",  # character n-grams handle spelling variants
+                )),
+                ("nb", MultinomialNB(alpha=0.5)),
+            ])
+            self._nb_pipeline.fit(nb_docs, nb_labels)
+            self._nb_classes = list(self._nb_pipeline.classes_)
+
+            # ── TF-IDF cosine: one pooled doc per category ───────────────────
+            tfidf_docs, tfidf_labels = [], []
+            for cat, keywords in CATEGORIES.items():
+                tfidf_docs.append(" ".join(keywords))
+                tfidf_labels.append(cat)
 
             self._vectorizer = TfidfVectorizer(ngram_range=(1, 2), min_df=1)
-            self._tfidf_matrix = self._vectorizer.fit_transform(docs)
-            self._tfidf_labels = labels
-        except ImportError:
-            pass  # scikit-learn not available, will skip NLP step
+            self._tfidf_matrix = self._vectorizer.fit_transform(tfidf_docs)
+            self._tfidf_labels = tfidf_labels
 
-    def _load_corrections(self) -> dict:
+        except ImportError:
+            pass  # scikit-learn not available — falls through to LLM
+
+    @staticmethod
+    def _load_corrections() -> dict:
         """Load user-confirmed category overrides from disk (created by /api/recategorize)."""
         from pathlib import Path
         import json
@@ -464,12 +566,11 @@ class TransactionCategorizer:
         desc_lower = description.lower()
 
         # 0. User corrections (highest priority — personalised overrides)
-        corrections = self._load_corrections()
-        if corrections:
+        if self._corrections:
             merchant_key = merchant.lower().strip()
-            if merchant_key in corrections:
+            if merchant_key in self._corrections:
                 return CategorizationResult(
-                    category=corrections[merchant_key],
+                    category=self._corrections[merchant_key],
                     subcategory=None,
                     merchant=merchant,
                     confidence=1.0,
@@ -500,26 +601,40 @@ class TransactionCategorizer:
                     method="keyword",
                 )
 
-        # 3a. Sentence-transformer embeddings (when USE_EMBEDDINGS=true)
-        try:
-            from engine.embedding_categorizer import embed_categorize
-            emb = embed_categorize(desc_lower, merchant)
-            if emb:
-                return CategorizationResult(
-                    category=emb[0],
-                    subcategory=None,
-                    merchant=merchant,
-                    confidence=emb[1],
-                    method="embedding",
-                )
-        except Exception:
-            pass
+        # 3a. MultinomialNB classifier (character n-gram, per-keyword training)
+        if self._nb_pipeline is not None:
+            try:
+                probs = self._nb_pipeline.predict_proba([desc_lower])[0]
+                best_idx = int(self._np.argmax(probs))
+                nb_conf = float(probs[best_idx])
+                if nb_conf >= 0.55:
+                    return CategorizationResult(
+                        category=self._nb_classes[best_idx],
+                        subcategory=None,
+                        merchant=merchant,
+                        confidence=round(nb_conf, 3),
+                        method="nb",
+                    )
+            except Exception:
+                pass
 
-        # 3b. TF-IDF NLP similarity (fallback when embeddings off)
+        # 3b. TF-IDF cosine similarity (pooled exemplar — fallback)
         if self._vectorizer is not None:
             result = self._nlp_categorize(desc_lower, merchant)
-            if result and result.confidence >= 0.4:
+            if result and result.confidence >= 0.35:
                 return result
+
+        # 3c. Sentence-transformer semantic similarity
+        embed_result = _embed_categorize(desc_lower, merchant)
+        if embed_result:
+            cat, conf = embed_result
+            return CategorizationResult(
+                category=cat,
+                subcategory=None,
+                merchant=merchant,
+                confidence=conf,
+                method="embedding",
+            )
 
         # 4. LLM fallback
         result = self._llm_categorize(description, merchant)

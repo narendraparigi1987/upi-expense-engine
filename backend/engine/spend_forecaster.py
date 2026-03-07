@@ -22,13 +22,42 @@ import statistics
 def _linear_forecast(x: list[float], y: list[float]) -> tuple[float, float]:
     """Return (forecast_next, r_squared) using least-squares linear fit."""
     import numpy as np
-    coeffs = np.polyfit(x, y, 1)          # slope, intercept
+    coeffs = np.polyfit(x, y, 1)
     y_hat  = np.polyval(coeffs, x)
     ss_res = float(np.sum((np.array(y) - y_hat) ** 2))
     ss_tot = float(np.sum((np.array(y) - np.mean(y)) ** 2))
     r2     = 1 - ss_res / ss_tot if ss_tot > 0 else 0.0
     forecast = float(np.polyval(coeffs, x[-1] + 1))
     return max(0.0, forecast), r2
+
+
+def _holt_forecast(y: list[float]) -> tuple[float, float]:
+    """
+    Holt's double exponential smoothing (level + trend).
+
+    Preferred over linear regression for monthly spend because recent
+    months are weighted more heavily and a single spike doesn't permanently
+    shift the trend.  R² is estimated from one-step-ahead in-sample residuals.
+
+    Falls back to linear if statsmodels is unavailable.
+    """
+    try:
+        from statsmodels.tsa.holtwinters import Holt
+        import numpy as np
+
+        model = Holt(y, initialization_method="estimated")
+        fit   = model.fit(optimized=True, remove_bias=True)
+        forecast = max(0.0, float(fit.forecast(1)[0]))
+
+        resid  = fit.resid
+        ss_res = float(np.sum(resid ** 2))
+        ss_tot = float(np.sum((np.array(y) - np.mean(y)) ** 2))
+        r2 = max(0.0, 1.0 - ss_res / ss_tot) if ss_tot > 0 else 0.0
+        return forecast, r2
+
+    except Exception:
+        x = list(range(len(y)))
+        return _linear_forecast(x, y)
 
 
 def compute_spend_forecast(transactions) -> dict:
@@ -81,7 +110,11 @@ def compute_spend_forecast(transactions) -> dict:
         x = [float(month_idx[m]) for m in months_present]
         y = [cat_monthly[m] for m in months_present]
 
-        forecast, r2 = _linear_forecast(x, y)
+        # Use Holt exponential smoothing when enough data; linear for sparse series
+        if len(y) >= 4:
+            forecast, r2 = _holt_forecast(y)
+        else:
+            forecast, r2 = _linear_forecast(x, y)
         last_month   = cat_monthly[months_present[-1]]
         avg_month    = statistics.mean(y)
         delta_pct    = round((forecast - last_month) / last_month * 100, 1) if last_month > 0 else 0.0

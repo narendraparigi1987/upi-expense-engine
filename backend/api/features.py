@@ -1,32 +1,17 @@
 """
-Feature routes: AI Coach, CSV export, multi-account session.
+Feature routes: AI Coach, category corrections.
 
 POST /api/ask              → AI financial coach (Claude)
-POST /api/export-csv       → Download transactions as CSV
-POST /api/add-account      → Add a second statement to a persistent session
-GET  /api/session-clear    → Clear session from SQLite
-GET  /api/sessions         → List all stored sessions
 POST /api/recategorize     → Override a transaction's category (persistent)
+GET  /api/corrections      → List stored category corrections
 """
 
-import io
-import csv
 import json
 import os
 from pathlib import Path
-from typing import Optional
 
-from fastapi import APIRouter, Request, HTTPException
-from fastapi.responses import StreamingResponse, JSONResponse
+from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
-
-from engine.session_store import (
-    save_transactions,
-    load_transactions,
-    append_transactions,
-    clear_session,
-    list_sessions,
-)
 
 feature_router = APIRouter()
 
@@ -35,7 +20,7 @@ feature_router = APIRouter()
 
 class AskRequest(BaseModel):
     question: str
-    context: dict   # the hs / impulse / subs / mom summary from the dashboard
+    context: dict   # hs / impulse / subs / mom / top_categories / anomalies / cashflow
 
 
 @feature_router.post("/api/ask")
@@ -91,15 +76,41 @@ def _build_context_summary(ctx: dict) -> str:
         lines.append(f"Savings rate: {hs.get('savings_rate', 0)}%")
         for d in hs.get("dimensions", []):
             lines.append(f"{d['name']}: {d['score']}/{d['max']} ({d['grade']})")
+
+    # Top spending categories
+    top_cats = ctx.get("top_categories", [])
+    if top_cats:
+        lines.append("Top spending categories:")
+        for c in top_cats[:5]:
+            lines.append(f"  {c['category']}: ₹{c['amount']:,.0f} ({c['pct']}%)")
+
     mom = ctx.get("mom", {})
     if mom.get("available"):
         lines.append(f"MoM total spend change: {mom.get('total_delta_pct', 0):+.1f}%")
         for row in mom.get("categories", [])[:5]:
             lines.append(f"  {row['category']}: {row['delta_pct']:+.1f}%")
+
     subs = ctx.get("subs", {}).get("summary", {})
     if subs:
         lines.append(f"Subscriptions: {subs.get('total_subscriptions', 0)} active, "
                      f"₹{subs.get('estimated_monthly_cost', 0):,.0f}/mo ({subs.get('income_percentage', 0)}% of income)")
+
+    # Anomalies / impulse
+    impulse = ctx.get("impulse", {})
+    if impulse:
+        lines.append(f"Impulse spend: ₹{impulse.get('total_impulse_amount', 0):,.0f} "
+                     f"({impulse.get('impulse_count', 0)} transactions, "
+                     f"{impulse.get('impulse_pct', 0)}% of total)")
+
+    # Cashflow outlook
+    cashflow = ctx.get("cashflow", {})
+    if cashflow and cashflow.get("days_of_runway") is not None:
+        lines.append(f"Cashflow runway: {cashflow.get('days_of_runway')} days")
+        lines.append(f"30-day projected balance: ₹{cashflow.get('projected_balance_30d', 0):,.0f}")
+        stress = cashflow.get("stress_days_count", 0)
+        if stress:
+            lines.append(f"Projected low-balance days in next 30: {stress}")
+
     return "\n".join(lines)
 
 
@@ -139,111 +150,6 @@ def _rule_based_answer(question: str, ctx: dict) -> str:
     return (f"Based on your report: health score {score}/100, savings rate {savings}%, "
             f"₹{expense:,.0f}/month spend. "
             "Ask me about savings, subscriptions, impulse spending, or your health score for specific advice.")
-
-
-# ── CSV Export ────────────────────────────────────────────────────────────────
-
-@feature_router.post("/api/export-csv")
-async def export_csv(request: Request):
-    """
-    Accept a JSON body with a 'transactions' list and stream back a CSV file.
-    Called by the frontend with the transaction data already on the page.
-    """
-    body = await request.json()
-    transactions = body.get("transactions", [])
-
-    if not transactions:
-        raise HTTPException(status_code=400, detail="No transactions to export.")
-
-    output = io.StringIO()
-    writer = csv.DictWriter(output, fieldnames=[
-        "date", "merchant", "category", "type", "amount", "upi_id", "description"
-    ])
-    writer.writeheader()
-    for t in transactions:
-        writer.writerow({
-            "date":        t.get("date", "")[:10],
-            "merchant":    t.get("merchant", ""),
-            "category":    t.get("category", ""),
-            "type":        t.get("type", ""),
-            "amount":      t.get("amount", ""),
-            "upi_id":      t.get("upi_id", "") or "",
-            "description": t.get("description", ""),
-        })
-
-    output.seek(0)
-    return StreamingResponse(
-        iter([output.getvalue()]),
-        media_type="text/csv",
-        headers={"Content-Disposition": "attachment; filename=transactions.csv"},
-    )
-
-
-# ── Goals tracker (stateless — computed from transaction history) ─────────────
-
-class GoalRequest(BaseModel):
-    target_amount: float
-    target_label: str
-    monthly_income: float
-    monthly_expense: float
-    current_savings: float   # amount already saved towards this goal
-
-
-@feature_router.post("/api/goal-progress")
-async def goal_progress(body: GoalRequest):
-    """
-    Given a savings goal, compute months to reach it at current savings rate.
-    Pure arithmetic — no state needed.
-    """
-    monthly_surplus = body.monthly_income - body.monthly_expense
-    if monthly_surplus <= 0:
-        return {
-            "months_to_goal": None,
-            "message": "Your expenses currently match or exceed income. Build a surplus first.",
-            "pct_saved": round(body.current_savings / body.target_amount * 100, 1) if body.target_amount > 0 else 0,
-        }
-
-    remaining = max(0, body.target_amount - body.current_savings)
-    months = remaining / monthly_surplus
-    pct = round(body.current_savings / body.target_amount * 100, 1) if body.target_amount > 0 else 0
-
-    return {
-        "months_to_goal": round(months, 1),
-        "monthly_surplus": round(monthly_surplus, 2),
-        "remaining":       round(remaining, 2),
-        "pct_saved":       pct,
-        "message": (
-            f"At your current savings rate of ₹{monthly_surplus:,.0f}/month, "
-            f"you'll reach your '{body.target_label}' goal of ₹{body.target_amount:,.0f} "
-            f"in {round(months, 1)} months."
-        ),
-    }
-
-
-# ── Multi-account session (SQLite-backed) ─────────────────────────────────────
-
-class AddAccountRequest(BaseModel):
-    session_id: str
-    transactions: list[dict]
-
-
-@feature_router.post("/api/add-account")
-async def add_account(body: AddAccountRequest):
-    """Append transactions from a second statement to an existing session."""
-    count = await append_transactions(body.session_id, body.transactions)
-    return {"session_id": body.session_id, "total_transactions": count}
-
-
-@feature_router.get("/api/session-clear")
-async def session_clear(session_id: str):
-    await clear_session(session_id)
-    return {"cleared": True, "session_id": session_id}
-
-
-@feature_router.get("/api/sessions")
-async def get_sessions():
-    sessions = await list_sessions()
-    return {"sessions": sessions}
 
 
 # ── Category correction (persistent overrides) ────────────────────────────────

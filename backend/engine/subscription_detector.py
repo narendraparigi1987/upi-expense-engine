@@ -120,6 +120,33 @@ def _normalize_merchant(name: str) -> str:
     return " ".join(name.split())
 
 
+def _regularised_cv(intervals: list[float]) -> float:
+    """
+    Bayesian-regularised coefficient of variation.
+
+    With few observations the raw CV is unreliable — 2 identical payments
+    always gives CV=0 (falsely certain) while 5 slightly-irregular ones
+    give CV=0.38 (falsely noisy).
+
+    We shrink the raw CV toward a neutral prior of 0.25 using a weight
+    proportional to sample size, so small-n estimates are conservative:
+
+        cv_reg = (n * cv_raw + k * cv_prior) / (n + k)
+
+    where k=3 is the pseudo-count (strength of the prior).
+    """
+    n = len(intervals)
+    if n == 0:
+        return 1.0
+    mean_i = statistics.mean(intervals)
+    if mean_i <= 0:
+        return 1.0
+    cv_raw = statistics.stdev(intervals) / mean_i if n >= 2 else 0.0
+    cv_prior = 0.25
+    k = 3
+    return (n * cv_raw + k * cv_prior) / (n + k)
+
+
 def _detect_cycle(dates: list[datetime]) -> str:
     if len(dates) < 2:
         return "irregular"
@@ -129,9 +156,10 @@ def _detect_cycle(dates: list[datetime]) -> str:
         for i in range(len(sorted_dates) - 1)
     ]
     mean_interval = statistics.mean(intervals)
-    cv = (statistics.stdev(intervals) / mean_interval) if len(intervals) >= 2 and mean_interval > 0 else 0.0
+    cv = _regularised_cv([float(x) for x in intervals])
 
-    if cv > 0.4:
+    # Tighter threshold: regularised CV keeps sparse data from gaming this check
+    if cv > 0.38:
         return "irregular"
     if 5 <= mean_interval <= 10:
         return "weekly"

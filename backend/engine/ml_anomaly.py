@@ -1,17 +1,24 @@
 """
-ML-powered anomaly detection using Isolation Forest.
+ML-powered anomaly detection — Isolation Forest + LOF ensemble.
 
-Replaces pure per-category z-score with a multi-feature model:
-  - amount
-  - hour_of_day
-  - day_of_week (0=Mon, 6=Sun)
-  - days_since_last_same_merchant  (recency signal)
-  - amount_z_score_in_category     (relative spend signal)
+Two-model ensemble for higher precision:
+
+  Model 1: Isolation Forest (global outlier detection)
+    - Multi-feature: log(amount), hour, day-of-week, recency, category z-score
+    - Flags transactions that are globally unusual across all dimensions
+
+  Model 2: Local Outlier Factor (local density anomaly detection)
+    - Catches clusters of spend where a transaction is unusual relative to
+      its nearest neighbours — e.g. a ₹5,000 restaurant bill when your usual
+      restaurant spend is ₹300-500.  Isolation Forest can miss this when other
+      categories routinely have ₹5,000 transactions.
+    - Uses novelty=True so it can score points after fitting
+
+  A transaction is flagged only when BOTH models agree (intersection),
+  which dramatically reduces false positives vs either model alone.
 
 Falls back to z-score-only if scikit-learn is unavailable.
-
-Returns the same SpendAnomaly dataclass list as the original detector
-so routes.py needs no changes.
+Returns the same SpendAnomaly dataclass list as the original detector.
 """
 
 from __future__ import annotations
@@ -94,14 +101,18 @@ def _build_feature_matrix(debits: list):
     return np.array(rows, dtype=np.float32), sorted_debits, cat_stats
 
 
-def detect_isolation_forest_anomalies(debits: list, contamination: float = 0.05) -> tuple[dict, dict]:
+def detect_ensemble_anomalies(debits: list, contamination: float = 0.05) -> tuple[dict, dict]:
     """
-    Run Isolation Forest on the transaction feature matrix.
+    Isolation Forest × LOF ensemble anomaly detection.
+
+    Both models are fit on the same 5-feature matrix.  Only transactions
+    flagged by BOTH models are returned as anomalies, giving higher precision
+    than either model alone.
 
     Returns
     -------
-    anomalies : dict[tid, SpendAnomaly]   — anomalies with high_amount flag
-    z_scores  : dict[tid, float]          — per-transaction z-score for confidence
+    anomalies : dict[tid, SpendAnomaly]
+    z_scores  : dict[tid, float]
     """
     anomalies: dict[str, SpendAnomaly] = {}
     z_scores:  dict[str, float] = {}
@@ -111,46 +122,54 @@ def detect_isolation_forest_anomalies(debits: list, contamination: float = 0.05)
 
     try:
         from sklearn.ensemble import IsolationForest
+        from sklearn.neighbors import LocalOutlierFactor
         import numpy as np
 
         X, sorted_debits, cat_stats = _build_feature_matrix(debits)
 
-        model = IsolationForest(
+        # ── Model 1: Isolation Forest ─────────────────────────────────────────
+        iso = IsolationForest(
             n_estimators=200,
             contamination=contamination,
             random_state=42,
             n_jobs=-1,
         )
-        model.fit(X)
-        preds  = model.predict(X)          # -1 = anomaly, 1 = normal
-        scores = model.decision_function(X)  # lower = more anomalous
+        iso.fit(X)
+        iso_preds  = iso.predict(X)           # -1 = anomaly
+        iso_scores = iso.decision_function(X) # lower = more anomalous
 
+        # ── Model 2: Local Outlier Factor ─────────────────────────────────────
+        # novelty=True lets us call predict/score after fit
+        lof = LocalOutlierFactor(
+            n_neighbors=min(20, max(5, len(debits) // 10)),
+            contamination=contamination,
+            novelty=True,
+            n_jobs=-1,
+        )
+        lof.fit(X)
+        lof_preds = lof.predict(X)            # -1 = anomaly
+
+        # ── Intersection: flag only when both agree ───────────────────────────
         for i, txn in enumerate(sorted_debits):
-            if preds[i] != -1:
-                continue
+            if iso_preds[i] != -1 or lof_preds[i] != -1:
+                continue  # at least one model says normal → skip
 
             cat = txn.category or "Other"
             tid = _txn_id(txn)
 
-            # Derive a pseudo-z from the decision score (negative → anomalous)
-            # Map decision_function range to [0, ∞): z_equiv = -score * 5
-            z_equiv = max(0.0, -scores[i] * 5.0)
-            z_scores[tid] = z_equiv
-
-            # Retrieve real category z if available
-            if cat in (lambda: {c: s for c, s in cat_stats.items() if s[1] > 0})():
+            z_equiv = max(0.0, -iso_scores[i] * 5.0)
+            if cat in cat_stats:
                 mean_cat, std_cat = cat_stats[cat]
                 real_z = (txn.amount - mean_cat) / std_cat if std_cat > 0 else 0.0
-                z_scores[tid] = max(z_equiv, real_z)
+                z_equiv = max(z_equiv, real_z)
+            z_scores[tid] = z_equiv
 
             context = (
-                f"ML model flagged this ₹{txn.amount:,.0f} transaction as unusual "
-                f"(score {scores[i]:.3f}). "
+                f"Both ML models flagged this ₹{txn.amount:,.0f} transaction "
+                f"(IF score {iso_scores[i]:.3f}). "
             )
-            cat_stats_local = cat_stats  # closure
-            if cat in cat_stats_local:
-                mean_cat = cat_stats_local[cat][0]
-                context += f"Category avg ₹{mean_cat:,.0f}."
+            if cat in cat_stats:
+                context += f"Category avg ₹{cat_stats[cat][0]:,.0f}."
 
             a = anomalies.setdefault(tid, SpendAnomaly(
                 transaction_id=tid,
@@ -168,22 +187,25 @@ def detect_isolation_forest_anomalies(debits: list, contamination: float = 0.05)
             a.severity = _severity(z_scores[tid] - 2.5)
 
     except ImportError:
-        # scikit-learn not available — silent fallback (caller will use z-score)
         pass
 
     return anomalies, z_scores
+
+
+# Keep old name as alias for backwards compatibility
+detect_isolation_forest_anomalies = detect_ensemble_anomalies
 
 
 # ── Unified entry-point (replaces detect_anomalies) ──────────────────────────
 
 def detect_anomalies_ml(transactions) -> list[SpendAnomaly]:
     """
-    Full anomaly detection pipeline with ML-powered pass 1.
+    Full anomaly detection pipeline with ML ensemble pass 1.
 
-    Pass 1: Isolation Forest (multi-feature) — replaces z-score
-    Pass 2: Late-night impulse (unchanged)
-    Pass 3: Frequency burst (unchanged)
-    Pass 4: Weekend spike (unchanged)
+    Pass 1: Isolation Forest × LOF ensemble (multi-feature)
+    Pass 2: Late-night impulse (rule-based)
+    Pass 3: Frequency burst (rule-based)
+    Pass 4: Weekend spike (rule-based)
 
     Falls back to original z-score pass if sklearn unavailable.
     """
@@ -192,7 +214,7 @@ def detect_anomalies_ml(transactions) -> list[SpendAnomaly]:
         return []
 
     # Attempt ML-based detection
-    anomalies, z_scores = detect_isolation_forest_anomalies(debits)
+    anomalies, z_scores = detect_ensemble_anomalies(debits)
 
     # If ML returned nothing (import error / too few rows), fall back to z-score
     if not anomalies:
@@ -206,9 +228,11 @@ def detect_anomalies_ml(transactions) -> list[SpendAnomaly]:
     _detect_frequency_bursts(debits, anomalies)
     _detect_weekend_spikes(debits, anomalies)
 
-    # Compute confidence for every anomaly
+    # Compute confidence and attach z_score for dashboard context line
     for tid, a in anomalies.items():
-        a.confidence = _compute_confidence(a, z_scores.get(tid, 0.0))
+        z = z_scores.get(tid, 0.0)
+        a.confidence = _compute_confidence(a, z)
+        a.z_score = round(z, 1)
 
     return sorted(
         anomalies.values(),

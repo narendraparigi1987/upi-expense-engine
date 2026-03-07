@@ -1,23 +1,23 @@
-fastapi==0.115.5
-uvicorn[standard]==0.32.1
-python-multipart==0.0.12
-jinja2==3.1.4
-python-dotenv==1.0.1
-pdfplumber==0.11.4
-pytesseract==0.3.13
-Pillow==11.0.0
-pandas==2.2.3
-numpy==2.1.3
-scikit-learn==1.5.2
-anthropic==0.39.0
-python-dateutil==2.9.0
-pdf2image==1.17.0
-openpyxl==3.1.5
+fastapi>=0.115.0
+uvicorn[standard]>=0.32.0
+python-multipart>=0.0.12
+jinja2>=3.1.0
+python-dotenv>=1.0.0
+pdfplumber>=0.11.0
+pytesseract>=0.3.10
+Pillow>=10.0.0
+pandas>=2.0.0
+numpy>=1.26.0
+scikit-learn>=1.3.0
+anthropic>=0.39.0
+python-dateutil>=2.9.0
+pdf2image>=1.17.0
+openpyxl>=3.1.0
 
 # ── ML improvements (all optional — app degrades gracefully without them) ──
-# Persistent async sessions
-aiosqlite>=0.20.0
 # HMM subscription confidence scoring
 hmmlearn>=0.3.0
-# Sentence-transformer embeddings (enable via USE_EMBEDDINGS=true in .env)
-# sentence-transformers>=3.0.0  # uncomment to enable; downloads ~90MB model on first run
+# Holt exponential smoothing + SARIMA cashflow forecasting
+statsmodels>=0.14.0
+# Semantic embeddings for categorization and merchant clustering
+sentence-transformers>=3.0.0
