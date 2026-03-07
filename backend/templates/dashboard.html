@@ -358,8 +358,10 @@
           </h2>
           {% if impulse.late_night_pct > 20 %}
           <span class="badge badge-red">High — {{ impulse.late_night_pct }}% of spend</span>
-          {% else %}
+          {% elif impulse.late_night_pct > 0 %}
           <span class="badge badge-yellow">{{ impulse.late_night_pct }}% of spend</span>
+          {% else %}
+          <span class="badge badge-yellow">{{ impulse.top_impulse | length }} flagged transaction{{ 's' if impulse.top_impulse | length != 1 }}</span>
           {% endif %}
         </div>
 
