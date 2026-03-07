@@ -71,6 +71,8 @@ a { color: var(--accent); text-decoration: none; }
   align-items: center;
   gap: .5rem;
 }
+.card-alert { border-color: var(--red); box-shadow: 0 0 0 1px var(--red); }
+.card-warn  { border-color: var(--yellow); box-shadow: 0 0 0 1px var(--yellow); }
 
 /* ── Topbar ── */
 .topbar { display: flex; align-items: center; justify-content: space-between; margin-bottom: 1.75rem; flex-wrap: wrap; gap: .75rem; }
@@ -87,9 +89,9 @@ a { color: var(--accent); text-decoration: none; }
 .btn-ghost:hover { border-color: var(--accent); color: var(--text); }
 
 /* ── KPI strip ── */
-.kpi-strip { display: grid; grid-template-columns: repeat(5, 1fr); gap: .85rem; margin-bottom: 1.75rem; }
-@media (max-width: 1080px) { .kpi-strip { grid-template-columns: repeat(3, 1fr); } }
-@media (max-width: 600px)  { .kpi-strip { grid-template-columns: repeat(2, 1fr); } }
+.kpi-strip { display: grid; grid-template-columns: repeat(4, 1fr); gap: .85rem; margin-bottom: 1.75rem; }
+@media (max-width: 1080px) { .kpi-strip { grid-template-columns: repeat(2, 1fr); } }
+@media (max-width: 480px)  { .kpi-strip { grid-template-columns: 1fr 1fr; } }
 
 .kpi-tile {
   background: var(--surface);

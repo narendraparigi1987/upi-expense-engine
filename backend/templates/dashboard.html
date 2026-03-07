@@ -10,7 +10,10 @@
       <h1>Your Financial Report</h1>
       <div class="sub">{{ data.transaction_count }} transactions · {{ categories | length }} categories</div>
     </div>
-    <a href="/" class="btn-ghost">↩ New statement</a>
+    <div class="flex-gap">
+      <button class="btn-ghost" onclick="exportCSV()">Export CSV</button>
+      <a href="/" class="btn-ghost">↩ New statement</a>
+    </div>
   </div>
 
   <!-- ── Transfer loop alert ──────────────────────────────────────────────── -->
@@ -35,16 +38,13 @@
       <div class="kpi-hint" style="color:{{ grade_color }}; font-weight:600;">Grade {{ hs.grade }}</div>
     </div>
 
-    <div class="kpi-tile" data-tooltip="Total credits averaged per month over the statement period.">
-      <div class="kpi-label">Monthly Income</div>
-      <div class="kpi-value green">₹{{ "{:,.0f}".format(hs.monthly_income) }}</div>
-      <div class="kpi-hint">Avg monthly credits</div>
-    </div>
-
     <div class="kpi-tile" data-tooltip="Total debits averaged per month over the statement period.">
       <div class="kpi-label">Monthly Spend</div>
       <div class="kpi-value">₹{{ "{:,.0f}".format(hs.monthly_expense) }}</div>
-      <div class="kpi-hint">Avg monthly debits</div>
+      {% set net = hs.monthly_income - hs.monthly_expense %}
+      <div class="kpi-hint" style="color:{% if net >= 0 %}var(--green){% else %}var(--red){% endif %}">
+        {{ '+' if net >= 0 else '−' }}₹{{ "{:,.0f}".format(net | abs) }} net / month
+      </div>
     </div>
 
     <div class="kpi-tile" data-tooltip="Income minus expenses ÷ income. Target: 20%+. Below 10% is a warning sign.">
@@ -65,74 +65,54 @@
 
   </div><!-- /kpi-strip -->
 
-  <!-- ── MoM delta strip ───────────────────────────────────────────────────── -->
-  {% if mom.available %}
-  <div class="mom-strip">
-    <div class="mom-header">
-      <span class="section-label" style="margin:0;">Month-over-Month</span>
-      <span style="font-size:.72rem; color:var(--muted);">
-        {{ mom.last_month[5:] }} → {{ mom.this_month[5:] }} &nbsp;·&nbsp;
-        Total: <strong style="color:{% if mom.total_delta_pct > 0 %}var(--red){% elif mom.total_delta_pct < 0 %}var(--green){% else %}var(--muted){% endif %}">
-          {{ '+' if mom.total_delta_pct > 0 else '' }}{{ mom.total_delta_pct }}%
-        </strong>
-      </span>
-    </div>
-    <div class="mom-tiles">
-      {% for row in mom.categories[:8] %}
-      <div class="mom-tile" data-tooltip="{{ row.category }}: ₹{{ '{:,.0f}'.format(row.last) }} → ₹{{ '{:,.0f}'.format(row.this) }}">
-        <div class="mom-cat">{{ row.category }}</div>
-        <div class="mom-delta {% if row.direction == 'up' %}red{% elif row.direction == 'down' %}green{% endif %}">
-          {{ '+' if row.direction == 'up' else ('−' if row.direction == 'down' else '') }}{{ row.delta_pct | abs }}%
-          {{ '↑' if row.direction == 'up' else ('↓' if row.direction == 'down' else '→') }}
-        </div>
-      </div>
-      {% endfor %}
-    </div>
-  </div>
-  {% endif %}
-
   <div class="grid-2">
 
     <!-- ══ LEFT COLUMN ════════════════════════════════════════════════════════ -->
     <div class="col">
 
+      <!-- ── Charts ────────────────────────────────────────────────────────── -->
+      <div class="card">
+        <div class="tabs" data-tab-group="charts">
+          <button class="tab-btn active" data-tab="pie">By Category</button>
+          <button class="tab-btn" data-tab="trend">Monthly Trend</button>
+          <button class="tab-btn" data-tab="stacked">Breakdown</button>
+          {% if mom.available %}<button class="tab-btn" data-tab="mom">MoM Change</button>{% endif %}
+        </div>
+        <div data-panel-group="charts">
+          <div class="tab-panel active" data-panel="pie">
+            <div class="chart-container" style="height:240px;"><canvas id="pieChart"></canvas></div>
+          </div>
+          <div class="tab-panel" data-panel="trend">
+            <div class="chart-container" style="height:210px;"><canvas id="trendChart"></canvas></div>
+            <p style="font-size:.7rem; color:var(--muted); margin-top:.5rem;">Red dots = months with unusually high spending vs your own average.</p>
+          </div>
+          <div class="tab-panel" data-panel="stacked">
+            <div class="chart-container" style="height:240px;"><canvas id="stackedChart"></canvas></div>
+          </div>
+          {% if mom.available %}
+          <div class="tab-panel" data-panel="mom">
+            <div class="chart-container" style="height:240px;"><canvas id="momChart"></canvas></div>
+            <p style="font-size:.7rem; color:var(--muted); margin-top:.5rem;">
+              {{ mom.last_month[5:] }} vs {{ mom.this_month[5:] }} · green = spent less · red = spent more.
+              Total: <strong style="color:{% if mom.total_delta_pct > 0 %}var(--red){% elif mom.total_delta_pct < 0 %}var(--green){% else %}var(--muted){% endif %}">
+                {{ '+' if mom.total_delta_pct > 0 else '' }}{{ mom.total_delta_pct }}%
+              </strong>
+            </p>
+          </div>
+          {% endif %}
+        </div>
+      </div>
+
       <!-- ── Financial Health Score card ─────────────────────────────────── -->
       <div class="card">
-        <h2>Financial Health Score</h2>
-
-        <!-- Ring + stat tiles -->
-        <div class="score-wrap">
-          <div class="score-ring-container">
-            <svg id="score-svg" viewBox="0 0 130 130">
-              <circle cx="65" cy="65" r="54" fill="none" stroke="var(--surface3)" stroke-width="10"/>
-              <circle class="ring-progress" cx="65" cy="65" r="54" fill="none"
-                      stroke="{{ grade_color }}" stroke-width="10"
-                      stroke-linecap="round" transform="rotate(-90 65 65)"/>
-            </svg>
-            <div class="score-ring-label">
-              <span class="score-number">{{ hs.score }}</span>
-              <span class="score-grade" style="color:{{ grade_color }}">Grade {{ hs.grade }}</span>
-            </div>
-          </div>
-          <div class="score-stats">
-            {% set net = hs.monthly_income - hs.monthly_expense %}
-            <div class="stat-tile">
-              <div class="label">Net / Month</div>
-              <div class="value {% if net >= 0 %}green{% else %}red{% endif %}">₹{{ "{:,.0f}".format(net) }}</div>
-            </div>
-            {% if hs.income_reliability and hs.income_reliability.label != "Insufficient data" %}
-            <div class="stat-tile" style="grid-column:1/-1;" data-tooltip="{{ hs.income_reliability.description }}">
-              <div class="label">Income Reliability</div>
-              <div class="value {% if hs.income_reliability.cv < 10 %}green{% elif hs.income_reliability.cv < 25 %}yellow{% else %}red{% endif %}">
-                {{ hs.income_reliability.label }}
-                <span style="font-size:.72rem; font-weight:400; color:var(--muted);">(CV {{ hs.income_reliability.cv }}%)</span>
-              </div>
-            </div>
-            {% endif %}
-          </div>
+        <div class="flex-between" style="margin-bottom:.75rem;">
+          <h2 style="margin:0;">Financial Health</h2>
+          <span class="badge badge-{{ 'green' if hs.grade == 'A' else 'blue' if hs.grade == 'B' else 'yellow' if hs.grade == 'C' else 'red' }}"
+                style="font-size:.85rem; padding:.25rem .6rem;">
+            {{ hs.score }}/100 · Grade {{ hs.grade }}
+          </span>
         </div>
 
-        <!-- Score breakdown -->
         {% set dim_tips = {
           "Savings Rate":         "30 pts — saving 30%+ = full marks. Below 10% = F on this dimension.",
           "Subscription Control": "15 pts — recurring costs below 10% of income = full marks. Above 30% = 0.",
@@ -142,102 +122,32 @@
           "Debt Signal":          "10 pts — EMI/loans below 15% of income = healthy. Above 30% = financial stress."
         } %}
 
-        <details class="score-details" open>
-          <summary class="score-details-summary">Score breakdown <span class="badge badge-muted" style="margin-left:.4rem;">{{ hs.score }}/100 · {{ hs.grade }}</span></summary>
-          <div style="margin-top:.75rem;">
-          {% for dim in hs.dimensions %}
-          <div class="dim-bar-row">
-            <div class="dim-header">
-              <span class="dim-name" data-tooltip="{{ dim_tips.get(dim.name, '') }}">
-                {{ dim_icons.get(dim.name, "") }} {{ dim.name }}
-                <span class="info-icon">?</span>
-              </span>
-              <div class="dim-score-label">
-                <span style="font-size:.77rem; color:var(--text-2);">{{ dim.score }}/{{ dim.max }}</span>
-                <span class="badge badge-{{ 'green' if dim.grade == 'A' else 'blue' if dim.grade == 'B' else 'yellow' if dim.grade == 'C' else 'red' }}" style="font-size:.6rem;">{{ dim.grade }}</span>
-              </div>
-            </div>
-            <div class="dim-track">
-              <div class="dim-fill" style="width:{{ dim.pct }}%; background:{{ grade_colors.get(dim.grade, '#8b909a') }};"></div>
-            </div>
-            <div class="dim-insight">{{ dim.insight.split(".")[0] }}.</div>
-          </div>
-          {% endfor %}
-          </div>
-        </details>
-
-        <div class="mt2">
-          <div class="section-label">Recommendations</div>
-          <ul class="rec-list">
-            {% for rec in hs.recommendations %}<li>{{ rec }}</li>{% endfor %}
-          </ul>
-        </div>
-      </div>
-
-      <!-- ── Impulse Spend Detection ─────────────────────────────────────── -->
-      <div class="card">
-        <div class="flex-between" style="margin-bottom:.75rem;">
-          <h2 style="margin:0;" data-tooltip="Transactions flagged as potentially impulsive: late-night (after 10 PM), weekend spending bursts, or repeat charges within 24 h. CSVs without times default to 12:00 AM and can inflate this.">
-            Impulse Spend
-            <span class="info-icon">?</span>
-          </h2>
-          {% if impulse.late_night_pct > 20 %}
-          <span class="badge badge-red">High Impulse</span>
-          {% elif impulse.late_night_pct > 10 %}
-          <span class="badge badge-yellow">Moderate</span>
-          {% else %}
-          <span class="badge badge-green">Controlled</span>
-          {% endif %}
-        </div>
-
-        <div class="summary-tiles">
-          <div class="summary-tile">
-            <div class="label">Late-night spend</div>
-            <div class="value {% if impulse.late_night_pct > 20 %}red{% elif impulse.late_night_pct > 10 %}yellow{% endif %}">
-              ₹{{ "{:,.0f}".format(impulse.late_night_spend) }}
+        {% for dim in hs.dimensions %}
+        <div class="dim-bar-row">
+          <div class="dim-header">
+            <span class="dim-name" data-tooltip="{{ dim_tips.get(dim.name, '') }}">
+              {{ dim_icons.get(dim.name, "") }} {{ dim.name }}
+              <span class="info-icon">?</span>
+            </span>
+            <div class="dim-score-label">
+              <span style="font-size:.77rem; color:var(--text-2);">{{ dim.score }}/{{ dim.max }}</span>
+              <span class="badge badge-{{ 'green' if dim.grade == 'A' else 'blue' if dim.grade == 'B' else 'yellow' if dim.grade == 'C' else 'red' }}" style="font-size:.6rem;">{{ dim.grade }}</span>
             </div>
           </div>
-          <div class="summary-tile">
-            <div class="label">% of discretionary</div>
-            <div class="value {% if impulse.late_night_pct > 20 %}red{% elif impulse.late_night_pct > 10 %}yellow{% endif %}">
-              {{ impulse.late_night_pct }}%
-            </div>
+          <div class="dim-track">
+            <div class="dim-fill" style="width:{{ dim.pct }}%; background:{{ grade_colors.get(dim.grade, '#8b909a') }};"></div>
           </div>
-          <div class="summary-tile">
-            <div class="label">Flagged orders</div>
-            <div class="value">{{ impulse.late_night_count }}</div>
-          </div>
-        </div>
-
-        {% if impulse.late_night_pct > 20 %}
-        <div class="alert-strip warn" style="margin-top:.65rem; margin-bottom:.85rem;">
-          <span>Try a 30-second pause rule before confirming any late-night purchase.</span>
-        </div>
-        {% endif %}
-
-        {% if impulse.top_impulse %}
-        <div class="section-label" style="margin-top:.75rem;">Top flagged transactions</div>
-        {% for txn in impulse.top_impulse %}
-        <div class="impulse-row">
-          <div class="impulse-icon">
-            {% if "late_night" in txn.anomaly_types %}🌙{% elif "weekend_spike" in txn.anomaly_types %}📅{% else %}⚡{% endif %}
-          </div>
-          <div class="impulse-main">
-            <div class="impulse-merchant">{{ txn.merchant }}</div>
-            <div class="impulse-meta">
-              {{ txn.date }} · {{ txn.day }}
-              {% if txn.time == "12:00 AM" %}
-              · <span style="font-style:italic;">no time in CSV</span>
-              {% else %}
-              · {{ txn.time }}
-              {% endif %}
-            </div>
-          </div>
-          <div class="impulse-amount">₹{{ "{:,.0f}".format(txn.amount) }}</div>
+          <div class="dim-insight">{{ dim.insight.split(".")[0] }}.</div>
         </div>
         {% endfor %}
-        {% else %}
-        <p class="empty">No impulsive patterns detected.</p>
+
+        {% if hs.recommendations %}
+        <div class="mt2">
+          <div class="section-label">Top actions</div>
+          <ul class="rec-list">
+            {% for rec in hs.recommendations[:3] %}<li>{{ rec }}</li>{% endfor %}
+          </ul>
+        </div>
         {% endif %}
       </div>
 
@@ -249,7 +159,9 @@
             <span class="info-icon">?</span>
           </h2>
           {% if subs.summary.alert %}
-          <span class="badge badge-red">Creep Alert</span>
+          <span class="badge badge-red">Price creep alert</span>
+          {% elif subs.summary.income_percentage > 15 %}
+          <span class="badge badge-yellow">High spend</span>
           {% else %}
           <span class="badge badge-green">Under control</span>
           {% endif %}
@@ -319,42 +231,67 @@
     <!-- ══ RIGHT COLUMN ═══════════════════════════════════════════════════════ -->
     <div class="col">
 
-      <!-- ── Charts ─────────────────────────────────────────────────────── -->
-      <div class="card">
-        <div class="tabs" data-tab-group="charts">
-          <button class="tab-btn active" data-tab="trend">Monthly Trend</button>
-          <button class="tab-btn" data-tab="pie">By Category</button>
-          <button class="tab-btn" data-tab="stacked">Breakdown</button>
-          {% if mom.available %}<button class="tab-btn" data-tab="mom">MoM Change</button>{% endif %}
+      <!-- ── 30-Day Cashflow Projection (top — most actionable forward view) ── -->
+      {% if cashflow.available %}
+      <div class="card {% if cashflow.critical_days > 0 %}card-alert{% elif cashflow.stress_days > 0 %}card-warn{% endif %}">
+        <div class="flex-between" style="margin-bottom:.5rem;">
+          <h2 style="margin:0;" data-tooltip="Projects your balance 30 days forward using your average daily spend rate{% if cashflow.forecast_method == 'sarima' %} (SARIMA seasonality-aware){% endif %}, known fixed outflows and expected salary credits.">
+            30-Day Cashflow
+            <span class="info-icon">?</span>
+          </h2>
+          <div style="display:flex; gap:.5rem; align-items:center;">
+            {% if cashflow.forecast_method == 'sarima' %}
+            <span class="badge badge-blue" style="font-size:.62rem;">SARIMA</span>
+            {% endif %}
+            {% if cashflow.critical_days > 0 %}
+            <span class="badge badge-red">{{ cashflow.critical_days }} critical day{{ 's' if cashflow.critical_days != 1 }}</span>
+            {% endif %}
+            {% if cashflow.stress_days > 0 %}
+            <span class="badge badge-yellow">{{ cashflow.stress_days }} stress day{{ 's' if cashflow.stress_days != 1 }}</span>
+            {% endif %}
+            {% if cashflow.stress_days == 0 and cashflow.critical_days == 0 %}
+            <span class="badge badge-green">All clear</span>
+            {% endif %}
+          </div>
         </div>
-        <div data-panel-group="charts">
-          <div class="tab-panel active" data-panel="trend">
-            <div class="chart-container" style="height:210px;"><canvas id="trendChart"></canvas></div>
-            <p style="font-size:.7rem; color:var(--muted); margin-top:.5rem;">Red dots = months with unusually high spending vs your own average.</p>
+        <div class="summary-tiles" style="margin-bottom:1rem;">
+          <div class="summary-tile">
+            <div class="label">Current Balance</div>
+            <div class="value green">₹{{ "{:,.0f}".format(cashflow.current_balance) }}</div>
           </div>
-          <div class="tab-panel" data-panel="pie">
-            <div class="chart-container" style="height:240px;"><canvas id="pieChart"></canvas></div>
+          <div class="summary-tile">
+            <div class="label">Avg Daily Spend</div>
+            <div class="value">₹{{ "{:,.0f}".format(cashflow.avg_daily_spend) }}</div>
           </div>
-          <div class="tab-panel" data-panel="stacked">
-            <div class="chart-container" style="height:240px;"><canvas id="stackedChart"></canvas></div>
-          </div>
-          {% if mom.available %}
-          <div class="tab-panel" data-panel="mom">
-            <div class="chart-container" style="height:240px;"><canvas id="momChart"></canvas></div>
-            <p style="font-size:.7rem; color:var(--muted); margin-top:.5rem;">
-              {{ mom.last_month[5:] }} vs {{ mom.this_month[5:] }} · green bar = spent less · red = spent more.
-            </p>
+          {% if cashflow.next_salary_day %}
+          <div class="summary-tile">
+            <div class="label">Next Salary</div>
+            <div class="value green">{{ cashflow.next_salary_day }}th</div>
           </div>
           {% endif %}
         </div>
+        <canvas id="cashflowChart" height="80"></canvas>
+        {% if cashflow.fixed_outflows %}
+        <div style="margin-top:.85rem;">
+          <div class="section-label" style="margin-bottom:.4rem;">Upcoming fixed outflows</div>
+          <div style="display:flex; flex-wrap:wrap; gap:.4rem;">
+            {% for fo in cashflow.fixed_outflows[:6] %}
+            <span class="badge badge-muted" style="font-size:.72rem;">
+              {{ fo.merchant[:22] | title }} · ~{{ fo.day_of_month }}th · ₹{{ "{:,.0f}".format(fo.amount) }}
+            </span>
+            {% endfor %}
+          </div>
+        </div>
+        {% endif %}
       </div>
+      {% endif %}
 
-      <!-- ── Spending Anomalies ─────────────────────────────────────────── -->
+      <!-- ── Unusual Spending (anomalies) ────────────────────────────────── -->
       {% if anomalies %}
       <div class="card">
         <div class="flex-between" style="margin-bottom:.75rem;">
-          <h2 style="margin:0;" data-tooltip="High Amount = 2.5× typical spend in that category. Late Night = after 10 PM (or 12 AM if no time in CSV). Weekend Spike = 3× usual daily spend. Burst = 4+ charges to same merchant within 24 h.">
-            Spending Anomalies
+          <h2 style="margin:0;" data-tooltip="Flagged by ML ensemble (Isolation Forest + LOF). High Amount = 2.5× typical spend in that category. Late Night = after 10 PM. Weekend Spike = 3× usual daily spend. Burst = 4+ charges to same merchant within 24 h.">
+            Unusual Spending
             <span class="info-icon">?</span>
           </h2>
           <span class="badge badge-red">{{ anomalies | length }} flagged</span>
@@ -411,11 +348,134 @@
       </div>
       {% endif %}
 
+      <!-- ── Impulse Patterns (only shown when there's data worth highlighting) ── -->
+      {% if impulse.late_night_pct > 10 or impulse.top_impulse %}
+      <div class="card">
+        <div class="flex-between" style="margin-bottom:.75rem;">
+          <h2 style="margin:0;" data-tooltip="Transactions flagged as potentially impulsive: late-night (after 10 PM), weekend spending bursts, or repeat charges within 24 h.">
+            Impulse Patterns
+            <span class="info-icon">?</span>
+          </h2>
+          {% if impulse.late_night_pct > 20 %}
+          <span class="badge badge-red">High — {{ impulse.late_night_pct }}% of spend</span>
+          {% else %}
+          <span class="badge badge-yellow">{{ impulse.late_night_pct }}% of spend</span>
+          {% endif %}
+        </div>
+
+        {% if impulse.late_night_pct > 20 %}
+        <div class="alert-strip warn" style="margin-bottom:.75rem;">
+          <span>Try a 30-second pause rule before confirming any late-night purchase. You're spending ₹{{ "{:,.0f}".format(impulse.late_night_spend) }} on late-night orders.</span>
+        </div>
+        {% endif %}
+
+        {% if impulse.top_impulse %}
+        {% for txn in impulse.top_impulse[:4] %}
+        <div class="impulse-row">
+          <div class="impulse-icon">
+            {% if "late_night" in txn.anomaly_types %}🌙{% elif "weekend_spike" in txn.anomaly_types %}📅{% else %}⚡{% endif %}
+          </div>
+          <div class="impulse-main">
+            <div class="impulse-merchant">{{ txn.merchant }}</div>
+            <div class="impulse-meta">
+              {{ txn.date }} · {{ txn.day }}
+              {% if txn.time != "12:00 AM" %} · {{ txn.time }}{% endif %}
+            </div>
+          </div>
+          <div class="impulse-amount">₹{{ "{:,.0f}".format(txn.amount) }}</div>
+        </div>
+        {% endfor %}
+        {% endif %}
+      </div>
+      {% endif %}
+
+      <!-- ── Forecast + Budget (merged tabbed card) ──────────────────────── -->
+      {% if forecast.available or budgets.available %}
+      <div class="card">
+        <div class="tabs" data-tab-group="planview">
+          {% if forecast.available %}<button class="tab-btn active" data-tab="forecast">Next Month Forecast</button>{% endif %}
+          {% if budgets.available %}<button class="tab-btn {% if not forecast.available %}active{% endif %}" data-tab="budget">Budget Tracker</button>{% endif %}
+        </div>
+        <div data-panel-group="planview">
+
+          {% if forecast.available %}
+          <div class="tab-panel active" data-panel="forecast">
+            <div class="flex-between" style="margin:.5rem 0;">
+              <p style="font-size:.78rem; color:var(--muted); margin:0;">
+                {{ forecast.months_used }} months of history · forecast ₹{{ "{:,.0f}".format(forecast.total_forecast) }}
+              </p>
+              <span class="badge {% if forecast.total_delta_pct > 10 %}badge-red{% elif forecast.total_delta_pct < -5 %}badge-green{% else %}badge-muted{% endif %}">
+                {{ "%+.1f"|format(forecast.total_delta_pct) }}% vs last month
+              </span>
+            </div>
+            <canvas id="forecastChart" height="90"></canvas>
+            <div style="margin-top:1rem;">
+              {% for row in forecast.categories[:6] %}
+              <div class="budget-row">
+                <div class="budget-cat-name">
+                  {{ row.category }}
+                  <span class="badge badge-{{ 'red' if row.trend == 'up' else 'green' if row.trend == 'down' else 'muted' }}" style="font-size:.65rem; margin-left:4px;">
+                    {{ '↑' if row.trend == 'up' else '↓' if row.trend == 'down' else '→' }}
+                  </span>
+                </div>
+                <div class="budget-bar-wrap">
+                  <div class="budget-bar {% if row.delta_pct > 10 %}over{% elif row.delta_pct < -5 %}ok{% endif %}"
+                       style="width:{{ [row.forecast / (forecast.total_forecast or 1) * 100 * 3, 100] | min | round }}%;"></div>
+                </div>
+                <div class="budget-meta">
+                  <span>₹{{ "{:,.0f}".format(row.forecast) }}</span>
+                  <span class="{{ 'red' if row.delta_pct > 10 else 'green' if row.delta_pct < -5 else '' }}" style="font-size:.7rem;">
+                    {{ "%+.0f"|format(row.delta_pct) }}%
+                  </span>
+                </div>
+              </div>
+              {% endfor %}
+            </div>
+          </div>
+          {% endif %}
+
+          {% if budgets.available %}
+          <div class="tab-panel {% if not forecast.available %}active{% endif %}" data-panel="budget">
+            <div class="flex-between" style="margin:.5rem 0;">
+              <p style="font-size:.78rem; color:var(--muted); margin:0;">
+                Auto-budgets from historical median ×1.1. Tracking {{ budgets.current_month }}.
+              </p>
+              <div class="flex-gap">
+                {% if budgets.over_budget_count > 0 %}
+                <span class="badge badge-red">{{ budgets.over_budget_count }} over</span>
+                {% endif %}
+                {% if budgets.warn_count > 0 %}
+                <span class="badge badge-yellow">{{ budgets.warn_count }} near limit</span>
+                {% endif %}
+              </div>
+            </div>
+            {% for b in budgets.categories %}
+            <div class="budget-row">
+              <div class="budget-cat-name">{{ b.category }}</div>
+              <div class="budget-bar-wrap">
+                <div class="budget-bar {% if b.status == 'over' %}over{% elif b.status == 'warning' %}warn{% endif %}"
+                     style="width:{{ [b.pct_used, 100] | min }}%;"></div>
+              </div>
+              <div class="budget-meta">
+                <span class="{% if b.status == 'over' %}red{% elif b.status == 'warning' %}yellow{% else %}green{% endif %}" style="font-weight:600; font-size:.78rem;">
+                  ₹{{ "{:,.0f}".format(b.spent) }}
+                </span>
+                <span style="color:var(--muted); font-size:.7rem;"> / ₹{{ "{:,.0f}".format(b.budget) }}</span>
+              </div>
+            </div>
+            {% endfor %}
+          </div>
+          {% endif %}
+
+        </div>
+      </div>
+      {% endif %}
+
       <!-- ── Transactions Table ─────────────────────────────────────────── -->
       <div class="card">
         <div class="table-controls">
           <h2 style="margin:0;">
-            All Transactions
+            Transactions
             <span style="font-size:.8rem; font-weight:400; color:var(--muted);">(<span id="txn-count">{{ data.transaction_count }}</span>)</span>
           </h2>
           <div class="flex-gap">
@@ -426,8 +486,8 @@
             </select>
             <select id="txn-type" class="filter-select">
               <option value="All">All types</option>
-              <option value="debit">Debits only</option>
-              <option value="credit">Credits only</option>
+              <option value="debit">Debits</option>
+              <option value="credit">Credits</option>
             </select>
           </div>
         </div>
@@ -478,316 +538,6 @@
         </div>
       </div>
 
-      <!-- ── Payday Drain ──────────────────────────────────────────────── -->
-      {% if payday.detected %}
-      <div class="card">
-        <h2 data-tooltip="How fast you spend after your salary arrives. Week 1 includes rent/EMI. Weeks 3–4 are typically leaner.">
-          Payday Drain Analysis
-          <span class="info-icon">?</span>
-        </h2>
-
-        <div class="summary-tiles" style="margin-bottom:1rem;">
-          <div class="summary-tile">
-            <div class="label">Payday</div>
-            <div class="value">{{ payday.payday_day }}th</div>
-          </div>
-          <div class="summary-tile">
-            <div class="label">Median salary</div>
-            <div class="value green">₹{{ "{:,.0f}".format(payday.monthly_salary) }}</div>
-          </div>
-          <div class="summary-tile">
-            <div class="label">50% gone in</div>
-            <div class="value {% if payday.days_to_half and payday.days_to_half < 10 %}red{% elif payday.days_to_half and payday.days_to_half < 15 %}yellow{% else %}green{% endif %}">
-              {% if payday.days_to_half %}{{ payday.days_to_half }} days{% else %}—{% endif %}
-            </div>
-          </div>
-        </div>
-
-        {% for w in payday.drain_weeks %}
-        <div class="drain-row">
-          <div class="drain-label">{{ w.label }}</div>
-          <div class="drain-bar-wrap">
-            <div class="drain-bar" style="width:{{ w.pct }}%; background:{% if w.week == 1 %}var(--blue){% elif w.week == 2 %}var(--yellow){% elif w.week == 3 %}var(--accent){% else %}var(--muted){% endif %};"></div>
-          </div>
-          <div class="drain-meta">₹{{ "{:,.0f}".format(w.spend) }} &nbsp;<span style="color:var(--muted)">{{ w.pct }}%</span></div>
-        </div>
-        {% endfor %}
-
-        {% if payday.fastest_drain_month %}
-        <div class="alert-strip warn" style="margin-top:.75rem;">
-          <span>Fastest month: <strong style="color:var(--text)">{{ payday.fastest_drain_month }}</strong> — hit 50% of salary in {{ payday.fastest_drain_days }} days.</span>
-        </div>
-        {% endif %}
-      </div>
-      {% endif %}
-
-      <!-- ── Balance Drift ──────────────────────────────────────────────── -->
-      {% if balance_drift.available %}
-      <div class="card">
-        <h2 data-tooltip="Uses the running balance column from your bank statement to track cash-flow stress days and overall account health trend.">
-          Balance Health
-          <span class="info-icon">?</span>
-        </h2>
-
-        <div class="summary-tiles" style="margin-bottom:1rem;">
-          <div class="summary-tile">
-            <div class="label">Trend</div>
-            <div class="value {% if balance_drift.balance_trend == 'growing' %}green{% elif balance_drift.balance_trend == 'declining' %}red{% else %}yellow{% endif %}">
-              {{ balance_drift.balance_trend | title }}
-            </div>
-          </div>
-          <div class="summary-tile">
-            <div class="label">Stress days (&lt;₹{{ "{:,.0f}".format(balance_drift.stress_threshold) }})</div>
-            <div class="value {% if balance_drift.stress_days > 5 %}red{% elif balance_drift.stress_days > 0 %}yellow{% else %}green{% endif %}">
-              {{ balance_drift.stress_days }}
-            </div>
-          </div>
-          <div class="summary-tile">
-            <div class="label">Lowest balance</div>
-            <div class="value {% if balance_drift.lowest_balance < 500 %}red{% elif balance_drift.lowest_balance < 2000 %}yellow{% endif %}">
-              ₹{{ "{:,.0f}".format(balance_drift.lowest_balance) }}
-            </div>
-          </div>
-        </div>
-
-        {% if balance_drift.stress_days > 0 %}
-        <div class="alert-strip warn" style="margin-bottom:.75rem;">
-          <span>Balance dipped below ₹{{ "{:,.0f}".format(balance_drift.stress_threshold) }} on <strong>{{ balance_drift.stress_days }} day{{ 's' if balance_drift.stress_days != 1 }}</strong>.
-          Lowest was ₹{{ "{:,.0f}".format(balance_drift.lowest_balance) }} on {{ balance_drift.lowest_balance_date }}.</span>
-        </div>
-        {% endif %}
-
-        <div class="section-label">Month-end balances</div>
-        {% for m in balance_drift.month_end_balances %}
-        <div class="flex-between" style="padding:.3rem 0; border-bottom:1px solid var(--border); font-size:.82rem;">
-          <span style="color:var(--muted);">{{ m.month }}</span>
-          <span style="font-weight:600; color:var(--text);">₹{{ "{:,.0f}".format(m.balance) }}</span>
-          <span style="font-size:.72rem; color:{% if m.trend.startswith('+') %}var(--green){% elif m.trend.startswith('−') %}var(--red){% else %}var(--muted){% endif %};">{{ m.trend }}</span>
-        </div>
-        {% endfor %}
-      </div>
-      {% endif %}
-
-      <!-- ── Budget Planner ─────────────────────────────────────────────── -->
-      {% if budgets.available %}
-      <div class="card">
-        <div class="flex-between" style="margin-bottom:.75rem;">
-          <h2 style="margin:0;" data-tooltip="Auto-budgets based on your historical median spend per category +10% buffer. Red = over, yellow = approaching limit.">
-            Budget Planner
-            <span class="info-icon">?</span>
-          </h2>
-          <div class="flex-gap">
-            {% if budgets.over_budget_count > 0 %}
-            <span class="badge badge-red">{{ budgets.over_budget_count }} over</span>
-            {% endif %}
-            {% if budgets.warn_count > 0 %}
-            <span class="badge badge-yellow">{{ budgets.warn_count }} near limit</span>
-            {% endif %}
-          </div>
-        </div>
-
-        <div class="summary-tiles" style="margin-bottom:1rem;">
-          <div class="summary-tile">
-            <div class="label">Total budget</div>
-            <div class="value">₹{{ "{:,.0f}".format(budgets.total_budget) }}</div>
-          </div>
-          <div class="summary-tile">
-            <div class="label">Spent so far</div>
-            <div class="value {% if budgets.total_pct > 100 %}red{% elif budgets.total_pct > 80 %}yellow{% else %}green{% endif %}">
-              ₹{{ "{:,.0f}".format(budgets.total_spent) }}
-            </div>
-          </div>
-          <div class="summary-tile">
-            <div class="label">% used</div>
-            <div class="value {% if budgets.total_pct > 100 %}red{% elif budgets.total_pct > 80 %}yellow{% else %}green{% endif %}">
-              {{ budgets.total_pct }}%
-            </div>
-          </div>
-        </div>
-
-        {% for b in budgets.categories %}
-        <div class="budget-row">
-          <div class="budget-cat-name">{{ b.category }}</div>
-          <div class="budget-bar-wrap">
-            <div class="budget-bar {% if b.status == 'over' %}over{% elif b.status == 'warning' %}warn{% endif %}"
-                 style="width:{{ [b.pct_used, 100] | min }}%;"></div>
-          </div>
-          <div class="budget-meta">
-            <span class="{% if b.status == 'over' %}red{% elif b.status == 'warning' %}yellow{% else %}green{% endif %}" style="font-weight:600; font-size:.78rem;">
-              ₹{{ "{:,.0f}".format(b.spent) }}
-            </span>
-            <span style="color:var(--muted); font-size:.7rem;"> / ₹{{ "{:,.0f}".format(b.budget) }}</span>
-          </div>
-        </div>
-        {% endfor %}
-        <p style="font-size:.68rem; color:var(--muted); margin-top:.5rem;">
-          Budgets auto-set from your historical median spend. {{ budgets.current_month }} is the current month being tracked.
-        </p>
-      </div>
-      {% endif %}
-
-      <!-- ── Peer Benchmarks ────────────────────────────────────────────── -->
-      {% if benchmarks.available %}
-      <div class="card">
-        <div class="flex-between" style="margin-bottom:.75rem;">
-          <h2 style="margin:0;" data-tooltip="How your spending in each category compares to Indians in the same income band. Based on RBI household expenditure data.">
-            Peer Benchmarks
-            <span class="info-icon">?</span>
-          </h2>
-          <span class="badge badge-blue">{{ benchmarks.band_label }}</span>
-        </div>
-        {% if benchmarks.above_count > 0 %}
-        <div class="alert-strip warn" style="margin-bottom:.75rem;">
-          <span>You're above the healthy range in <strong>{{ benchmarks.above_count }} categor{{ 'y' if benchmarks.above_count == 1 else 'ies' }}</strong> compared to peers in your income band.</span>
-        </div>
-        {% endif %}
-
-        {% for b in benchmarks.categories %}
-        <div class="benchmark-row">
-          <div class="benchmark-cat">{{ b.category }}</div>
-          <div class="benchmark-bars">
-            <div class="benchmark-bar-wrap" data-tooltip="Your spend: {{ b.your_pct }}% of income">
-              <div class="benchmark-bar you" style="width:{{ [b.your_pct * 2, 100] | min }}%;"></div>
-            </div>
-            <div class="benchmark-bar-wrap" data-tooltip="Peer median: {{ b.median_pct }}% of income">
-              <div class="benchmark-bar peer" style="width:{{ [b.median_pct * 2, 100] | min }}%;"></div>
-            </div>
-          </div>
-          <div class="benchmark-values">
-            <span class="{% if b.status == 'above' %}red{% elif b.status == 'below' %}green{% else %}text-muted{% endif %}" style="font-size:.75rem; font-weight:600;">
-              {{ b.your_pct }}%
-            </span>
-            <span style="color:var(--muted); font-size:.68rem;"> you · {{ b.median_pct }}% peer</span>
-          </div>
-        </div>
-        {% endfor %}
-        <p style="font-size:.68rem; color:var(--muted); margin-top:.5rem;">
-          Averages from RBI/NSSO household expenditure data for {{ benchmarks.band_label }} earners.
-        </p>
-      </div>
-      {% endif %}
-
-      <!-- ── Goals Tracker ──────────────────────────────────────────────── -->
-      <div class="card">
-        <h2 style="margin-bottom:.75rem;" data-tooltip="Set a savings goal and see how many months it will take at your current surplus.">
-          Goals Tracker
-          <span class="info-icon">?</span>
-        </h2>
-        <div class="goal-form">
-          <div class="goal-inputs">
-            <input id="goal-label" class="search-input" placeholder="Goal name (e.g. Emergency Fund)" style="flex:1; width:auto;" />
-            <input id="goal-amount" class="search-input" placeholder="Target ₹ amount" type="number" style="width:140px;" />
-            <input id="goal-saved" class="search-input" placeholder="Already saved ₹" type="number" style="width:130px;" />
-            <button class="btn-ghost" onclick="calcGoal()">Calculate →</button>
-          </div>
-          <div id="goal-result" style="display:none; margin-top:.75rem;">
-            <div class="goal-ring-row">
-              <div style="position:relative; width:80px; height:80px; flex-shrink:0;">
-                <svg viewBox="0 0 80 80" width="80" height="80">
-                  <circle cx="40" cy="40" r="34" fill="none" stroke="var(--surface3)" stroke-width="7"/>
-                  <circle id="goal-ring-circle" cx="40" cy="40" r="34" fill="none"
-                          stroke="var(--accent)" stroke-width="7" stroke-linecap="round"
-                          transform="rotate(-90 40 40)"/>
-                </svg>
-                <div style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;">
-                  <span id="goal-pct-label" style="font-size:.85rem;font-weight:700;color:var(--text);"></span>
-                </div>
-              </div>
-              <div style="flex:1;">
-                <div id="goal-message" style="font-size:.82rem; color:var(--text-2); line-height:1.6;"></div>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- ── Spend Forecast ─────────────────────────────────────────────── -->
-      {% if forecast.available %}
-      <div class="card">
-        <div class="flex-between" style="margin-bottom:.5rem;">
-          <h2 style="margin:0;">Spend Forecast — Next Month</h2>
-          <span class="badge {% if forecast.total_delta_pct > 10 %}badge-red{% elif forecast.total_delta_pct < -5 %}badge-green{% else %}badge-muted{% endif %}">
-            {{ "%+.1f"|format(forecast.total_delta_pct) }}% vs last month
-          </span>
-        </div>
-        <p style="font-size:.8rem; color:var(--muted); margin-bottom:1rem;">
-          Linear regression on {{ forecast.months_used }} months · forecast ₹{{ "{:,.0f}".format(forecast.total_forecast) }} vs ₹{{ "{:,.0f}".format(forecast.total_last_month) }} last month.
-        </p>
-        <canvas id="forecastChart" height="90"></canvas>
-        <div style="margin-top:1rem;">
-          {% for row in forecast.categories[:6] %}
-          <div class="budget-row">
-            <div class="budget-cat-name">
-              {{ row.category }}
-              <span class="badge badge-{{ 'red' if row.trend == 'up' else 'green' if row.trend == 'down' else 'muted' }}" style="font-size:.65rem; margin-left:4px;">
-                {{ '↑' if row.trend == 'up' else '↓' if row.trend == 'down' else '→' }}
-              </span>
-            </div>
-            <div class="budget-bar-wrap">
-              <div class="budget-bar {% if row.delta_pct > 10 %}over{% elif row.delta_pct < -5 %}ok{% endif %}"
-                   style="width:{{ [row.forecast / (forecast.total_forecast or 1) * 100 * 3, 100] | min | round }}%;"></div>
-            </div>
-            <div class="budget-meta">
-              <span>₹{{ "{:,.0f}".format(row.forecast) }}</span>
-              <span class="{{ 'red' if row.delta_pct > 10 else 'green' if row.delta_pct < -5 else '' }}" style="font-size:.7rem;">
-                {{ "%+.0f"|format(row.delta_pct) }}%
-              </span>
-            </div>
-          </div>
-          {% endfor %}
-        </div>
-      </div>
-      {% endif %}
-
-      <!-- ── 30-Day Cashflow Projection ─────────────────────────────────── -->
-      {% if cashflow.available %}
-      <div class="card">
-        <div class="flex-between" style="margin-bottom:.5rem;">
-          <h2 style="margin:0;">30-Day Cashflow Projection</h2>
-          <div style="display:flex; gap:.5rem;">
-            {% if cashflow.critical_days > 0 %}
-            <span class="badge badge-red">{{ cashflow.critical_days }} critical day{{ 's' if cashflow.critical_days != 1 }}</span>
-            {% endif %}
-            {% if cashflow.stress_days > 0 %}
-            <span class="badge badge-yellow">{{ cashflow.stress_days }} stress day{{ 's' if cashflow.stress_days != 1 }}</span>
-            {% endif %}
-            {% if cashflow.stress_days == 0 and cashflow.critical_days == 0 %}
-            <span class="badge badge-green">All clear</span>
-            {% endif %}
-          </div>
-        </div>
-        <div class="summary-tiles" style="margin-bottom:1rem;">
-          <div class="summary-tile">
-            <div class="label">Current Balance</div>
-            <div class="value green">₹{{ "{:,.0f}".format(cashflow.current_balance) }}</div>
-          </div>
-          <div class="summary-tile">
-            <div class="label">Avg Daily Spend</div>
-            <div class="value">₹{{ "{:,.0f}".format(cashflow.avg_daily_spend) }}</div>
-          </div>
-          {% if cashflow.next_salary_day %}
-          <div class="summary-tile">
-            <div class="label">Salary Day</div>
-            <div class="value green">{{ cashflow.next_salary_day }}th</div>
-          </div>
-          {% endif %}
-        </div>
-        <canvas id="cashflowChart" height="80"></canvas>
-        {% if cashflow.fixed_outflows %}
-        <div style="margin-top:1rem;">
-          <div class="section-label" style="margin-bottom:.5rem;">Detected Fixed Outflows</div>
-          <div style="display:flex; flex-wrap:wrap; gap:.5rem;">
-            {% for fo in cashflow.fixed_outflows[:6] %}
-            <span class="badge badge-muted" style="font-size:.72rem;">
-              {{ fo.merchant[:20] | title }} · ~{{ fo.day_of_month }}th · ₹{{ "{:,.0f}".format(fo.amount) }}
-            </span>
-            {% endfor %}
-          </div>
-        </div>
-        {% endif %}
-      </div>
-      {% endif %}
-
       <!-- ── AI Coach ───────────────────────────────────────────────────── -->
       <div class="card" style="border-color:rgba(129,140,248,.3);">
         <h2 style="margin-bottom:.75rem;">AI Financial Coach</h2>
@@ -799,38 +549,19 @@
           <button class="btn-ghost" onclick="sendCoachMessage()">Ask →</button>
         </div>
         <div class="coach-suggestions">
-          <button class="suggestion-chip" onclick="askCoach('What is my health score and how can I improve it?')">Health score tips</button>
-          <button class="suggestion-chip" onclick="askCoach('Where am I spending the most compared to last month?')">Biggest MoM changes</button>
-          <button class="suggestion-chip" onclick="askCoach('Should I cancel any subscriptions?')">Subscription advice</button>
-          <button class="suggestion-chip" onclick="askCoach('How long will it take me to save ₹1 lakh?')">Savings timeline</button>
+          {% if hs.savings_rate < 15 %}
+          <button class="suggestion-chip" onclick="askCoach('My savings rate is {{ hs.savings_rate }}%. What are the best ways to increase it?')">Boost savings rate</button>
+          {% else %}
+          <button class="suggestion-chip" onclick="askCoach('I have a {{ hs.savings_rate }}% savings rate. Where should I invest my surplus?')">Where to invest</button>
+          {% endif %}
+          {% if subs.summary.total_subscriptions > 3 %}
+          <button class="suggestion-chip" onclick="askCoach('I have {{ subs.summary.total_subscriptions }} active subscriptions costing ₹{{ subs.summary.estimated_monthly_cost | round | int }}/month. Which should I review or cancel?')">Review subscriptions</button>
+          {% endif %}
+          {% if anomalies %}
+          <button class="suggestion-chip" onclick="askCoach('I have {{ anomalies | length }} unusual transactions flagged. What patterns should I watch for?')">Unusual spending</button>
+          {% endif %}
+          <button class="suggestion-chip" onclick="askCoach('Based on my spending breakdown, what is the single biggest change I could make to improve my finances?')">Biggest win</button>
         </div>
-      </div>
-
-      <!-- ── Export + Multi-account ─────────────────────────────────────── -->
-      <div class="card">
-        <h2 style="margin-bottom:.75rem;">Export &amp; Multi-account</h2>
-        <div class="feature-grid" style="grid-template-columns:1fr 1fr;">
-
-          <div class="feature-action-tile" onclick="exportCSV()">
-            <div class="feature-icon">📥</div>
-            <div>
-              <div class="feature-name">Export CSV</div>
-              <div class="feature-desc">Download all transactions</div>
-            </div>
-          </div>
-
-          <div class="feature-action-tile" onclick="document.getElementById('add-account-input').click()">
-            <div class="feature-icon">🏦</div>
-            <div>
-              <div class="feature-name">Add Account</div>
-              <div class="feature-desc">Merge a second statement</div>
-            </div>
-            <input type="file" id="add-account-input" accept=".pdf,.csv,.xlsx,.xls"
-                   style="display:none;" onchange="addAccount(this)" />
-          </div>
-
-        </div>
-        <div id="export-status" style="font-size:.75rem; color:var(--green); margin-top:.5rem; display:none;"></div>
       </div>
 
     </div><!-- /right col -->
@@ -844,18 +575,18 @@
 <script src="/static/js/app.js"></script>
 <script>
   initTabs("charts");
+  initTabs("planview");
   initTransactionTable();
   initCategoryCorrections();
-  animateRing("score-svg", {{ hs.score }});
 
+  buildPieChart("pieChart",
+    {{ chart_data.pie_labels | tojson }},
+    {{ chart_data.pie_values | tojson }}
+  );
   buildTrendChart("trendChart",
     {{ chart_data.trend_labels | tojson }},
     {{ chart_data.trend_values | tojson }},
     {{ chart_data.trend_anomalies | tojson }}
-  );
-  buildPieChart("pieChart",
-    {{ chart_data.pie_labels | tojson }},
-    {{ chart_data.pie_values | tojson }}
   );
   buildStackedBar("stackedChart",
     {{ chart_data.stacked_labels | tojson }},
@@ -870,20 +601,20 @@
   );
   {% endif %}
 
-  {% if forecast.available %}
-  buildForecastChart("forecastChart",
-    {{ forecast.categories[:6] | map(attribute='category') | list | tojson }},
-    {{ forecast.categories[:6] | map(attribute='last_month') | list | tojson }},
-    {{ forecast.categories[:6] | map(attribute='forecast') | list | tojson }}
-  );
-  {% endif %}
-
   {% if cashflow.available %}
   buildCashflowChart("cashflowChart",
     {{ cashflow.daily_series | map(attribute='date_label') | list | tojson }},
     {{ cashflow.daily_series | map(attribute='projected_balance') | list | tojson }},
     {{ cashflow.daily_series | map(attribute='is_stress') | list | tojson }},
     {{ cashflow.daily_series | map(attribute='is_critical') | list | tojson }}
+  );
+  {% endif %}
+
+  {% if forecast.available %}
+  buildForecastChart("forecastChart",
+    {{ forecast.categories[:6] | map(attribute='category') | list | tojson }},
+    {{ forecast.categories[:6] | map(attribute='last_month') | list | tojson }},
+    {{ forecast.categories[:6] | map(attribute='forecast') | list | tojson }}
   );
   {% endif %}
 
@@ -894,37 +625,6 @@
     btn.textContent = hidden
       ? "Show less ↑"
       : "Show " + extra.querySelectorAll(".item-row").length + " more ↓";
-  }
-
-  // ── Goals Tracker ───────────────────────────────────────────────────────
-  function calcGoal() {
-    const label  = document.getElementById("goal-label").value.trim() || "Goal";
-    const target = parseFloat(document.getElementById("goal-amount").value) || 0;
-    const saved  = parseFloat(document.getElementById("goal-saved").value)  || 0;
-    if (target <= 0) return;
-
-    fetch("/api/goal-progress", {
-      method: "POST",
-      headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({
-        target_amount:   target,
-        target_label:    label,
-        monthly_income:  {{ hs.monthly_income }},
-        monthly_expense: {{ hs.monthly_expense }},
-        current_savings: saved,
-      }),
-    })
-    .then(r => r.json())
-    .then(data => {
-      const pct = Math.min(data.pct_saved, 100);
-      const r34 = 34, c = 2 * Math.PI * r34;
-      const circle = document.getElementById("goal-ring-circle");
-      circle.style.strokeDasharray  = c;
-      circle.style.strokeDashoffset = c - (pct / 100) * c;
-      document.getElementById("goal-pct-label").textContent  = pct.toFixed(0) + "%";
-      document.getElementById("goal-message").textContent    = data.message;
-      document.getElementById("goal-result").style.display   = "flex";
-    });
   }
 
   // ── CSV Export ──────────────────────────────────────────────────────────
@@ -941,27 +641,7 @@
       const a = document.createElement("a");
       a.href = url; a.download = "transactions.csv"; a.click();
       URL.revokeObjectURL(url);
-      showExportStatus("Downloaded transactions.csv");
     });
-  }
-
-  // ── Add second account ──────────────────────────────────────────────────
-  function addAccount(input) {
-    const file = input.files[0];
-    if (!file) return;
-    showExportStatus("Uploading " + file.name + "...");
-    const form = new FormData();
-    form.append("file", file);
-    fetch("/analyze", {method: "POST", body: form})
-      .then(r => r.text())
-      .then(html => { document.open(); document.write(html); document.close(); })
-      .catch(() => showExportStatus("Upload failed."));
-  }
-
-  function showExportStatus(msg) {
-    const el = document.getElementById("export-status");
-    el.textContent = msg; el.style.display = "block";
-    setTimeout(() => el.style.display = "none", 3000);
   }
 
   // ── AI Coach ────────────────────────────────────────────────────────────
