@@ -31,9 +31,9 @@ A personal finance analyser for Indian bank statements. Upload a PDF, CSV, or Ex
 - **Financial health dimensions** — 6-dimension score breakdown (bars + grade badges + top 3 recommendations), no decorative ring
 - **Subscriptions** — active list with billing cycle, next due date, new/price-creep badges, total % of income
 - **Charts** — By Category (default doughnut), Monthly Trend, Category Breakdown stacked bar, MoM Change grouped bar; all in one tabbed card
-- **Transaction table** — search, category filter, type filter, pagination, inline category correction (click badge to fix; remembered for future uploads)
-- **AI financial coach** — data-aware suggestion chips pre-filled with your actual numbers; Claude Haiku + full rule-based fallback
-- **CSV export** — topbar button, streams all transactions as a download
+- **Transaction table** — search, category filter, type filter, sortable Date/Amount columns, pagination, inline category correction (click badge to fix; remembered for future uploads)
+- **AI financial coach** — data-aware suggestion chips pre-filled with your actual numbers; Claude Haiku + full rule-based fallback; context includes top categories, impulse spend, and cashflow outlook
+- **CSV export** — topbar button, pure client-side generation (no server round-trip)
 
 ---
 
@@ -99,7 +99,7 @@ upi-expense-engine/
 │   ├── .env.example
 │   ├── api/
 │   │   ├── routes.py              # GET /, POST /analyze (async ThreadPoolExecutor)
-│   │   └── features.py            # /api/ask, /api/export-csv, /api/recategorize
+│   │   └── features.py            # /api/ask, /api/recategorize, /api/corrections
 │   ├── engine/
 │   │   ├── categorizer.py         # 5-step pipeline: keyword → NB → TF-IDF → embedding → LLM
 │   │   ├── ml_anomaly.py          # Isolation Forest × LOF ensemble
@@ -142,7 +142,6 @@ upi-expense-engine/
 | `GET` | `/` | Upload page |
 | `POST` | `/analyze` | Parse + analyse statement, return dashboard HTML |
 | `POST` | `/api/ask` | AI financial coach (Claude + rule-based fallback) |
-| `POST` | `/api/export-csv` | Stream transactions as CSV download |
 | `POST` | `/api/recategorize` | Store category correction override |
 | `GET` | `/api/corrections` | List all stored overrides |
 | `GET` | `/api/health` | JSON health check |
