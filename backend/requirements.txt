@@ -17,5 +17,7 @@ openpyxl==3.1.5
 # ── ML improvements (all optional — app degrades gracefully without them) ──
 # HMM subscription confidence scoring
 hmmlearn>=0.3.0
-# Holt exponential smoothing for spend forecasting
+# Holt exponential smoothing + SARIMA cashflow forecasting
 statsmodels>=0.14.0
+# Semantic embeddings for categorization and merchant clustering
+sentence-transformers>=3.0.0

@@ -2,10 +2,12 @@
 Transaction categorization engine.
 
 Pipeline:
-  1. Keyword/regex rules  →  fast, high-confidence
-  2. Merchant name lookup →  normalize known UPI merchant IDs
-  3. TF-IDF + cosine sim  →  NLP similarity to category exemplars
-  4. LLM fallback         →  Claude for ambiguous/novel merchants
+  1. Keyword/regex rules          →  fast, high-confidence
+  2. Merchant name lookup         →  normalize known UPI merchant IDs
+  3a. MultinomialNB char-ngram    →  per-keyword trained classifier
+  3b. TF-IDF cosine similarity    →  pooled exemplar fallback
+  3c. Sentence-transformer embed  →  semantic similarity (if available)
+  4.  LLM fallback                →  Claude for truly ambiguous cases
 """
 
 import re
@@ -417,6 +419,70 @@ class CategorizationResult:
     method: str        # "keyword" | "upi_id" | "nlp" | "llm"
 
 
+def _build_embedding_index():
+    """
+    Build sentence-transformer category prototype embeddings.
+
+    Uses paraphrase-MiniLM-L6-v2 (~90 MB, downloaded once to ~/.cache/torch).
+    Returns (model, labels, embeddings) or None if unavailable.
+    Cached globally so the model loads only once per process.
+    """
+    try:
+        from sentence_transformers import SentenceTransformer
+        import numpy as np
+
+        model = SentenceTransformer("paraphrase-MiniLM-L6-v2")
+        labels = list(CATEGORIES.keys())
+        # Richer prototype: up to 40 keywords joined as a sentence
+        docs = [" ".join(CATEGORIES[cat][:40]) for cat in labels]
+        embeddings = model.encode(docs, convert_to_numpy=True, normalize_embeddings=True)
+        return model, labels, embeddings
+    except Exception:
+        return None
+
+
+# Module-level cache — loaded once on first use, None if unavailable
+_EMBED_INDEX = None
+_EMBED_LOADED = False   # sentinel: have we tried to load yet?
+
+
+def _get_embedding_index():
+    """Lazy-load the embedding index once per process."""
+    global _EMBED_INDEX, _EMBED_LOADED
+    if not _EMBED_LOADED:
+        _EMBED_LOADED = True
+        _EMBED_INDEX = _build_embedding_index()
+    return _EMBED_INDEX
+
+
+def _embed_categorize(description: str, merchant: str, threshold: float = 0.38):
+    """
+    Semantic nearest-neighbour categorisation using sentence-transformers.
+
+    Returns (category, confidence) or None if the model is unavailable
+    or the best cosine similarity is below `threshold`.
+    """
+    index = _get_embedding_index()
+    if index is None:
+        return None
+    model, labels, cat_embeddings = index
+    try:
+        import numpy as np
+        query = model.encode(
+            [f"{merchant} {description}"],
+            convert_to_numpy=True,
+            normalize_embeddings=True,
+        )
+        sims = (query @ cat_embeddings.T).flatten()
+        best_i = int(sims.argmax())
+        best_sim = float(sims[best_i])
+        if best_sim < threshold:
+            return None
+        return labels[best_i], round(best_sim, 3)
+    except Exception:
+        return None
+
+
 class TransactionCategorizer:
     def __init__(self):
         self._vectorizer = None
@@ -557,6 +623,18 @@ class TransactionCategorizer:
             result = self._nlp_categorize(desc_lower, merchant)
             if result and result.confidence >= 0.35:
                 return result
+
+        # 3c. Sentence-transformer semantic similarity
+        embed_result = _embed_categorize(desc_lower, merchant)
+        if embed_result:
+            cat, conf = embed_result
+            return CategorizationResult(
+                category=cat,
+                subcategory=None,
+                merchant=merchant,
+                confidence=conf,
+                method="embedding",
+            )
 
         # 4. LLM fallback
         result = self._llm_categorize(description, merchant)

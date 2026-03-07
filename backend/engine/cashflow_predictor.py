@@ -2,15 +2,21 @@
 Cashflow Predictor — 30-day forward balance trajectory.
 
 Approach:
-  1. Detect fixed monthly outflows (rent, EMIs, known subscriptions)
-     using rolling-average recurrence within ±3 days of a fixed day-of-month.
-  2. Compute average daily variable spend from last 60 days.
-  3. Project balance day-by-day for the next 30 days:
-       balance[d] = balance[0]
-                    + expected_income_credits(d)
-                    - fixed_outflows_on(d)
-                    - avg_daily_variable_spend * d
-  4. Flag stress days (projected balance < ₹5,000) and critical days (< ₹1,000).
+  Pass 1 — SARIMA monthly forecast (statsmodels, optional).
+    Fits SARIMA(1,1,1)(1,1,0,12) on the monthly net-cashflow series
+    (credits − debits per month) to capture trend and seasonality.
+    When ≥3 months of data are available, the SARIMA-derived next-month
+    net-spend estimate is used as the daily rate, making the projection
+    more accurate for users with seasonal spend patterns (festive months,
+    annual subscriptions, travel-heavy periods).
+
+  Pass 2 — Day-by-day deterministic projection.
+    balance[d] = balance[0]
+                 + expected_income_credits(d)
+                 - fixed_outflows_on(d)
+                 - (sarima_daily_rate or flat_avg_daily) * d
+
+  Flags stress days (projected balance < ₹5,000) and critical days (< ₹1,000).
 
 Returns a daily series suitable for a line chart overlay.
 """
@@ -24,6 +30,55 @@ import statistics
 
 _STRESS_THRESHOLD   = 5_000
 _CRITICAL_THRESHOLD = 1_000
+
+
+def _sarima_daily_spend(transactions, last_date: datetime) -> Optional[float]:
+    """
+    Fit SARIMA on monthly debit totals and return a forecast daily spend rate.
+
+    Uses SARIMAX(1,1,1)x(1,1,0,12) — a compact model well-suited to
+    monthly financial data.  Requires statsmodels ≥ 0.14.
+
+    Returns the forecasted next-month total / 30 as a daily rate, or None
+    if there is insufficient data (< 3 months) or statsmodels is unavailable.
+    """
+    try:
+        import warnings
+        import numpy as np
+        from statsmodels.tsa.statespace.sarimax import SARIMAX
+
+        monthly: dict[str, float] = defaultdict(float)
+        for t in transactions:
+            if t.transaction_type == "debit" and (t.category or "Other") not in {"Transfer"}:
+                mk = t.date.strftime("%Y-%m")
+                monthly[mk] += t.amount
+
+        all_months = sorted(monthly.keys())
+        if len(all_months) < 3:
+            return None
+
+        y = [monthly[m] for m in all_months]
+
+        # Seasonal order only if we have ≥13 months (minimum for s=12)
+        seasonal_order = (1, 1, 0, 12) if len(y) >= 13 else (0, 0, 0, 0)
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            model = SARIMAX(
+                y,
+                order=(1, 1, 1),
+                seasonal_order=seasonal_order,
+                enforce_stationarity=False,
+                enforce_invertibility=False,
+            )
+            fit = model.fit(disp=False, maxiter=50)
+            forecast = float(fit.forecast(1)[0])
+
+        daily = max(0.0, forecast) / 30.0
+        return daily
+
+    except Exception:
+        return None
 
 
 def _detect_fixed_outflows(transactions) -> list[dict]:
@@ -101,7 +156,7 @@ def predict_cashflow(transactions) -> dict:
     current_balance = sorted_txns[-1].balance
     last_date       = sorted_txns[-1].date
 
-    # Average daily variable spend from last 60 days
+    # Average daily variable spend from last 60 days (flat fallback)
     cutoff = last_date - timedelta(days=60)
     recent_debits = [
         t for t in transactions
@@ -114,6 +169,10 @@ def predict_cashflow(transactions) -> dict:
         avg_daily  = sum(t.amount for t in recent_debits) / days_range
     else:
         avg_daily = 0.0
+
+    # SARIMA-based daily rate (seasonality-aware); falls back to avg_daily
+    sarima_rate = _sarima_daily_spend(transactions, last_date)
+    daily_rate  = sarima_rate if sarima_rate is not None else avg_daily
 
     fixed_outflows = _detect_fixed_outflows(transactions)
     salary_day     = _expected_income_day(transactions)
@@ -149,7 +208,7 @@ def predict_cashflow(transactions) -> dict:
         # Income credit on salary day
         day_income = monthly_income if (salary_day and dom == salary_day) else 0.0
 
-        balance = balance + day_income - day_fixed - avg_daily
+        balance = balance + day_income - day_fixed - daily_rate
         balance = max(0.0, balance)   # floor at 0
 
         is_critical = balance < _CRITICAL_THRESHOLD
@@ -175,9 +234,8 @@ def predict_cashflow(transactions) -> dict:
         "stress_days":     stress_days,
         "critical_days":   critical_days,
         "fixed_outflows":  fixed_outflows[:10],
-        "avg_daily_spend": round(avg_daily, 2),
-        "next_salary_day": (
-            f"{salary_day}" if salary_day else None
-        ),
+        "avg_daily_spend":    round(daily_rate, 2),
+        "forecast_method":    "sarima" if sarima_rate is not None else "rolling_avg",
+        "next_salary_day":    f"{salary_day}" if salary_day else None,
         "monthly_income_est": round(monthly_income, 2),
     }
