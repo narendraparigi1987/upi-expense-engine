@@ -365,12 +365,20 @@ def monthly_spending_patterns(transactions) -> list[MonthlyPattern]:
 
 def impulse_summary(transactions, anomalies: list[SpendAnomaly]) -> dict:
     """Compute impulse spend statistics for the dashboard insights panel."""
-    debits = [t for t in transactions if t.transaction_type == "debit" and _is_impulse_eligible(t)]
-    total_discretionary = sum(t.amount for t in debits)
+    all_debits = [t for t in transactions if t.transaction_type == "debit"]
+    total_spend = sum(t.amount for t in all_debits)
 
-    late_txns = [t for t in debits if _is_late_night(t.date.time()) and t.amount >= _LATE_NIGHT_MIN_AMOUNT]
+    debits = [t for t in all_debits if _is_impulse_eligible(t)]
+
+    # Exclude midnight-exactly transactions — these are CSV artifacts with no real time data
+    late_txns = [
+        t for t in debits
+        if _is_late_night(t.date.time())
+        and t.amount >= _LATE_NIGHT_MIN_AMOUNT
+        and not (t.date.hour == 0 and t.date.minute == 0)   # skip CSV midnight default
+    ]
     late_spend = sum(t.amount for t in late_txns)
-    late_pct   = round(late_spend / total_discretionary * 100, 1) if total_discretionary > 0 else 0
+    late_pct   = round(late_spend / total_spend * 100, 1) if total_spend > 0 else 0
 
     # Top 3 impulse transactions by amount
     top_impulse = sorted(
@@ -383,6 +391,10 @@ def impulse_summary(transactions, anomalies: list[SpendAnomaly]) -> dict:
         "late_night_spend": round(late_spend, 2),
         "late_night_pct": late_pct,
         "late_night_count": len(late_txns),
+        # aliases used by AI coach context
+        "total_impulse_amount": round(late_spend, 2),
+        "impulse_count": len(late_txns),
+        "impulse_pct": late_pct,
         "top_impulse": [
             {
                 "merchant":      a.merchant,
