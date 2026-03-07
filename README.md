@@ -9,26 +9,27 @@ A personal finance analyser for Indian bank statements. Upload a PDF, CSV, or Ex
 ## Features
 
 ### Core Analysis
-- **Automatic categorisation** — keyword rules → UPI merchant lookup → TF-IDF NLP → sentence-transformer embeddings → Claude fallback
+- **Automatic categorisation** — 5-step pipeline: keyword rules → UPI merchant lookup → MultinomialNB char-ngram classifier → TF-IDF cosine → `paraphrase-MiniLM-L6-v2` semantic embeddings → Claude fallback
 - **Financial health score** (0–100, Grade A–F) across 6 dimensions: Savings Rate, Subscription Control, Impulse Control, Spending Consistency, Category Balance, Debt Signal
-- **Anomaly detection** — Isolation Forest on 5 features (amount, hour, day-of-week, merchant recency, category z-score) + late-night / frequency burst / weekend spike passes
-- **Subscription detector** — cycle detection (weekly/monthly/quarterly/annual), price creep alerts, HMM confidence scoring, next due date
+- **Anomaly detection** — Isolation Forest × LOF ensemble (both models must agree) on 5 features + rule-based late-night / burst / weekend spike passes
+- **Subscription detector** — Bayesian-regularised CV cycle detection (weekly/monthly/quarterly/annual), price creep alerts, Gaussian HMM confidence scoring, next due date
 - **Transfer loop detection** — debit↔credit pairs excluded from income/expense totals
 
-### ML Engines
-- **Isolation Forest** — multi-feature anomaly detection; flags unusual transactions invisible to per-category z-scores alone
-- **Linear regression forecaster** — projects next month's spend per category with trend indicators (↑/↓/→)
-- **30-day cashflow predictor** — fixed outflow detection, salary day, stress days (< ₹5k) and critical days (< ₹1k)
-- **DBSCAN merchant normaliser** — clusters name variants (`SWIGGY*TXN123`, `swiggy order`) into canonical names
+### ML & Statistical Engines
+- **IF × LOF ensemble** — Isolation Forest and Local Outlier Factor must both flag a transaction; reduces false positives significantly vs either model alone
+- **Holt + SARIMA forecasting** — per-category spend forecast uses Holt double exponential smoothing (≥4 months) or linear regression; 30-day cashflow uses SARIMA(1,1,1)(1,1,0,12) for seasonality-aware daily rate
+- **Two-pass merchant normaliser** — pass 1: TF-IDF char (2,4)-ngram DBSCAN (replaces O(n²) SequenceMatcher); pass 2: `paraphrase-MiniLM-L6-v2` semantic DBSCAN for lexically-different but identical names
 - **Gaussian HMM subscriptions** — 2-state active/paused model on payment intervals
-- **Sentence-transformer embeddings** — optional 90MB model for better categorisation of novel merchants (opt-in)
+- **MultinomialNB categoriser** — char-ngram pipeline trained per-keyword (not per-category) giving ~10× more training signal
 
 ### Dashboard
+- KPI strip: health score, monthly income, total spend, savings rate, net cashflow
 - Month-over-month spend delta strip
+- Spend forecast per category (bar chart + trend badge)
+- 30-day cashflow projection (line chart with stress/critical day markers)
 - Budget planner (median historical × 1.10 buffer) with progress bars
 - Peer benchmarks (India RBI/NSSO income-band data, 5 bands)
 - Payday drain analysis — post-salary 4-week spend buckets
-- Recurring habits detection
 - Balance drift — stress days, critical days, month-end trend
 - AI financial coach (Claude Haiku + full rule-based fallback)
 - Goals tracker — months-to-goal arithmetic
@@ -65,7 +66,7 @@ uvicorn main:app --reload --port 8000
 
 ## Configuration
 
-Copy `.env.example` to `.env` and set values:
+Copy `.env.example` to `.env`:
 
 ```bash
 cp backend/.env.example backend/.env
@@ -74,8 +75,6 @@ cp backend/.env.example backend/.env
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `ANTHROPIC_API_KEY` | _(empty)_ | Optional. Enables Claude-powered categorisation and AI Coach. App works fully offline without it. |
-| `USE_EMBEDDINGS` | `false` | Set `true` to use sentence-transformer embeddings for categorisation. Downloads ~90MB model on first run. |
-| `SESSION_DB_PATH` | `backend/sessions.db` | Path to SQLite file for persistent multi-account sessions. |
 
 ---
 
@@ -98,44 +97,41 @@ Sample format files are included in the repo root (`hdfc_sample_format.csv`, `ic
 ```
 upi-expense-engine/
 ├── backend/
-│   ├── main.py                    # FastAPI app, lifespan (SQLite init)
+│   ├── main.py                    # FastAPI app entry point
 │   ├── requirements.txt
 │   ├── .env.example
 │   ├── api/
 │   │   ├── routes.py              # GET /, POST /analyze (async ThreadPoolExecutor)
-│   │   └── features.py            # /api/ask, /api/export-csv, /api/recategorize, sessions
+│   │   └── features.py            # /api/ask, /api/export-csv, /api/recategorize
 │   ├── engine/
-│   │   ├── categorizer.py         # Keyword → UPI → embeddings → TF-IDF → LLM pipeline
-│   │   ├── embedding_categorizer.py   # Sentence-transformer layer (optional)
-│   │   ├── ml_anomaly.py          # Isolation Forest anomaly detection
+│   │   ├── categorizer.py         # 5-step pipeline: keyword → NB → TF-IDF → embedding → LLM
+│   │   ├── ml_anomaly.py          # Isolation Forest × LOF ensemble
 │   │   ├── anomaly_detector.py    # Late-night / burst / weekend passes + confidence
 │   │   ├── scorer.py              # Financial health score (6 dimensions)
-│   │   ├── subscription_detector.py
-│   │   ├── hmm_subscriptions.py   # HMM confidence scoring
-│   │   ├── spend_forecaster.py    # Linear regression per-category forecast
-│   │   ├── cashflow_predictor.py  # 30-day balance projection
-│   │   ├── merchant_normalizer.py # DBSCAN name clustering
-│   │   ├── transfer_detector.py   # Loop detection
+│   │   ├── subscription_detector.py  # Bayesian-regularised CV cycle detection
+│   │   ├── hmm_subscriptions.py   # Gaussian HMM confidence scoring
+│   │   ├── spend_forecaster.py    # Holt exponential smoothing + linear regression
+│   │   ├── cashflow_predictor.py  # SARIMA + day-by-day 30-day projection
+│   │   ├── merchant_normalizer.py # Two-pass DBSCAN (TF-IDF + embeddings)
+│   │   ├── transfer_detector.py   # Debit↔credit loop detection
 │   │   ├── payday_analyzer.py     # Post-salary drain buckets
-│   │   ├── recurring_habits.py    # Non-subscription recurring payments
 │   │   ├── balance_analyzer.py    # Balance drift / stress days
 │   │   ├── mom_deltas.py          # Month-over-month deltas
 │   │   ├── budget_planner.py      # Natural budget computation
-│   │   ├── peer_benchmarks.py     # India RBI/NSSO benchmark data
-│   │   └── session_store.py       # Async SQLite session persistence
+│   │   └── peer_benchmarks.py     # India RBI/NSSO benchmark data
 │   ├── parsers/
-│   │   ├── pdf_parser.py
-│   │   ├── csv_parser.py
+│   │   ├── pdf_parser.py          # pdfplumber + pytesseract OCR fallback
+│   │   ├── csv_parser.py          # Auto-detects HDFC/SBI/ICICI/Axis/Kotak layouts
 │   │   └── models.py              # Transaction dataclass
 │   ├── static/
 │   │   ├── css/app.css
-│   │   └── js/app.js              # Chart.js helpers, category correction, forecast/cashflow charts
+│   │   └── js/app.js
 │   └── templates/
 │       ├── base.html
 │       ├── upload.html
 │       └── dashboard.html
 ├── start.sh
-├── hdfc_sample_format.csv         # Fictional sample data
+├── hdfc_sample_format.csv
 ├── icici_sample_format.csv
 └── sbi_sample_format.csv
 ```
@@ -153,44 +149,36 @@ upi-expense-engine/
 | `POST` | `/api/goal-progress` | Months-to-goal arithmetic |
 | `POST` | `/api/recategorize` | Store category correction override |
 | `GET` | `/api/corrections` | List all stored overrides |
-| `POST` | `/api/add-account` | Append second statement to session |
-| `GET` | `/api/session-clear` | Clear a session |
-| `GET` | `/api/sessions` | List all sessions |
 | `GET` | `/api/health` | JSON health check |
+
+---
+
+## Dependencies
+
+### Required (installed by `pip install -r requirements.txt`)
+
+| Package | Used for |
+|---------|----------|
+| `fastapi` + `uvicorn` | Web server |
+| `pdfplumber` + `pytesseract` + `pdf2image` | PDF parsing + OCR |
+| `pandas` + `openpyxl` | CSV/Excel parsing |
+| `scikit-learn` | MultinomialNB, TF-IDF, Isolation Forest, LOF, DBSCAN |
+| `numpy` | Feature matrices |
+| `statsmodels` | Holt exponential smoothing, SARIMA cashflow forecasting |
+| `anthropic` | LLM categorisation + AI coach (optional at runtime) |
+
+### Optional (graceful degradation without them)
+
+| Package | Used for |
+|---------|----------|
+| `sentence-transformers` | `paraphrase-MiniLM-L6-v2` semantic categorisation and merchant clustering (~90MB download on first run) |
+| `hmmlearn` | Gaussian HMM subscription confidence scoring |
 
 ---
 
 ## Security & Privacy
 
-- **No data leaves your machine.** All analysis is local Python.
+- **No data leaves your machine.** All analysis runs as local Python.
 - API keys are loaded from environment variables — never hardcoded.
 - `.env` is in `.gitignore`. Only `.env.example` (with no real values) is committed.
-- `.gitignore` also excludes `*.db`, `*.sqlite`, `*.pkl`, `*.joblib`, `*.csv`, `*.xlsx` — all files that could contain personal financial data.
-- `category_corrections.json` (created locally when you fix a category) is also excluded from git.
-
----
-
-## Optional ML Dependencies
-
-Install after the base requirements if needed:
-
-```bash
-# Persistent sessions (strongly recommended)
-pip install aiosqlite
-
-# HMM subscription scoring
-pip install hmmlearn
-
-# Sentence-transformer embeddings (better categorisation, ~90MB download)
-pip install sentence-transformers
-# Then set USE_EMBEDDINGS=true in .env
-```
-
----
-
-## Branches
-
-| Branch | Description |
-|--------|-------------|
-| `main` | Stable release |
-| `ml-improvements` | ML engines: Isolation Forest, forecaster, cashflow predictor, DBSCAN normaliser, HMM subscriptions, async pipeline, SQLite sessions, inline corrections |
+- `.gitignore` excludes `*.db`, `*.sqlite`, `*.pkl`, `*.joblib`, `*.csv`, `*.xlsx` and `category_corrections.json` — all files that could contain personal financial data.
