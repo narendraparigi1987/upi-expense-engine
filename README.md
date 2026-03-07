@@ -23,20 +23,17 @@ A personal finance analyser for Indian bank statements. Upload a PDF, CSV, or Ex
 - **MultinomialNB categoriser** — char-ngram pipeline trained per-keyword (not per-category) giving ~10× more training signal
 
 ### Dashboard
-- KPI strip: health score, monthly income, total spend, savings rate, net cashflow
-- Month-over-month spend delta strip
-- Spend forecast per category (bar chart + trend badge)
-- 30-day cashflow projection (line chart with stress/critical day markers)
-- Budget planner (median historical × 1.10 buffer) with progress bars
-- Peer benchmarks (India RBI/NSSO income-band data, 5 bands)
-- Payday drain analysis — post-salary 4-week spend buckets
-- Balance drift — stress days, critical days, month-end trend
-- AI financial coach (Claude Haiku + full rule-based fallback)
-- Goals tracker — months-to-goal arithmetic
-- Transaction table with search, category filter, pagination
-- **Inline category correction** — click any category badge to fix it; remembered for future uploads
-- CSV export
-- Charts: trend line, doughnut, stacked bar, MoM grouped bar, forecast bar, cashflow projection
+- **KPI strip** — health score (grade A–F), monthly spend + net/month, savings rate, subscriptions/mo
+- **30-day cashflow projection** — forward balance line chart, SARIMA seasonality-aware rate, fixed outflow detection, salary-day credits; card border turns red/yellow when stress or critical days ahead
+- **Unusual spending** — Isolation Forest × LOF ensemble anomalies with severity, z-score context, and "show more" pagination
+- **Impulse patterns** — late-night / weekend spike / burst transactions; only shown when data warrants it
+- **Spend forecast + budget tracker** — merged tabbed card; forecast uses Holt/linear regression per category with trend badges; budget tracker uses historical median × 1.10 buffer with progress bars
+- **Financial health dimensions** — 6-dimension score breakdown (bars + grade badges + top 3 recommendations), no decorative ring
+- **Subscriptions** — active list with billing cycle, next due date, new/price-creep badges, total % of income
+- **Charts** — By Category (default doughnut), Monthly Trend, Category Breakdown stacked bar, MoM Change grouped bar; all in one tabbed card
+- **Transaction table** — search, category filter, type filter, pagination, inline category correction (click badge to fix; remembered for future uploads)
+- **AI financial coach** — data-aware suggestion chips pre-filled with your actual numbers; Claude Haiku + full rule-based fallback
+- **CSV export** — topbar button, streams all transactions as a download
 
 ---
 
@@ -146,7 +143,6 @@ upi-expense-engine/
 | `POST` | `/analyze` | Parse + analyse statement, return dashboard HTML |
 | `POST` | `/api/ask` | AI financial coach (Claude + rule-based fallback) |
 | `POST` | `/api/export-csv` | Stream transactions as CSV download |
-| `POST` | `/api/goal-progress` | Months-to-goal arithmetic |
 | `POST` | `/api/recategorize` | Store category correction override |
 | `GET` | `/api/corrections` | List all stored overrides |
 | `GET` | `/api/health` | JSON health check |
