@@ -1,12 +1,11 @@
 """
-Feature routes: AI Coach, CSV export, multi-account session.
+Feature routes: AI Coach, CSV export, multi-account session, category corrections.
 
 POST /api/ask              → AI financial coach (Claude)
 POST /api/export-csv       → Download transactions as CSV
-POST /api/add-account      → Add a second statement to a persistent session
-GET  /api/session-clear    → Clear session from SQLite
-GET  /api/sessions         → List all stored sessions
+POST /api/add-account      → Append a second statement to an existing session
 POST /api/recategorize     → Override a transaction's category (persistent)
+GET  /api/corrections      → List stored category corrections
 """
 
 import io
@@ -14,19 +13,12 @@ import csv
 import json
 import os
 from pathlib import Path
-from typing import Optional
 
 from fastapi import APIRouter, Request, HTTPException
-from fastapi.responses import StreamingResponse, JSONResponse
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-from engine.session_store import (
-    save_transactions,
-    load_transactions,
-    append_transactions,
-    clear_session,
-    list_sessions,
-)
+from engine.session_store import append_transactions
 
 feature_router = APIRouter()
 
@@ -232,18 +224,6 @@ async def add_account(body: AddAccountRequest):
     """Append transactions from a second statement to an existing session."""
     count = await append_transactions(body.session_id, body.transactions)
     return {"session_id": body.session_id, "total_transactions": count}
-
-
-@feature_router.get("/api/session-clear")
-async def session_clear(session_id: str):
-    await clear_session(session_id)
-    return {"cleared": True, "session_id": session_id}
-
-
-@feature_router.get("/api/sessions")
-async def get_sessions():
-    sessions = await list_sessions()
-    return {"sessions": sessions}
 
 
 # ── Category correction (persistent overrides) ────────────────────────────────

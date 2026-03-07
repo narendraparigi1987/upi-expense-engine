@@ -500,22 +500,7 @@ class TransactionCategorizer:
                     method="keyword",
                 )
 
-        # 3a. Sentence-transformer embeddings (when USE_EMBEDDINGS=true)
-        try:
-            from engine.embedding_categorizer import embed_categorize
-            emb = embed_categorize(desc_lower, merchant)
-            if emb:
-                return CategorizationResult(
-                    category=emb[0],
-                    subcategory=None,
-                    merchant=merchant,
-                    confidence=emb[1],
-                    method="embedding",
-                )
-        except Exception:
-            pass
-
-        # 3b. TF-IDF NLP similarity (fallback when embeddings off)
+        # 3. TF-IDF NLP similarity
         if self._vectorizer is not None:
             result = self._nlp_categorize(desc_lower, merchant)
             if result and result.confidence >= 0.4:

@@ -26,7 +26,6 @@ from engine.anomaly_detector import monthly_spending_patterns, impulse_summary
 from engine.scorer import calculate_health_score
 from engine.transfer_detector import detect_transfer_loops
 from engine.payday_analyzer import analyze_payday_drain
-from engine.recurring_habits import detect_recurring_habits, habits_summary
 from engine.balance_analyzer import analyze_balance_drift
 from engine.mom_deltas import compute_mom_deltas
 from engine.budget_planner import compute_budgets
@@ -131,8 +130,6 @@ def _run_analysis(file_bytes: bytes, ext: str) -> dict:
 
     # Extended engines
     payday         = analyze_payday_drain(transactions)
-    habits         = detect_recurring_habits(transactions)
-    habits_sum     = habits_summary(habits, monthly_income)
     balance_drift  = analyze_balance_drift(transactions)
     mom            = compute_mom_deltas(transactions)
     budgets        = compute_budgets(transactions)
@@ -145,10 +142,8 @@ def _run_analysis(file_bytes: bytes, ext: str) -> dict:
     # Serialise
     txn_list   = [_ser_txn(t) for t in transactions]
     sub_list   = [_ser_sub(s) for s in subscriptions]
-    real_anomalies     = [a for a in anomalies if a.confidence >= 0.35]
-    low_conf_anomalies = [a for a in anomalies if a.confidence < 0.35]
-    anom_list     = [_ser_anom(a) for a in real_anomalies[:20]]
-    anom_list_low = [_ser_anom(a) for a in low_conf_anomalies[:10]]
+    real_anomalies = [a for a in anomalies if a.confidence >= 0.35]
+    anom_list      = [_ser_anom(a) for a in real_anomalies[:20]]
 
     data       = {"transaction_count": len(transactions), "transactions": txn_list}
     subs       = {"summary": sub_sum, "list": sub_list}
@@ -156,21 +151,17 @@ def _run_analysis(file_bytes: bytes, ext: str) -> dict:
     chart_data = _build_chart_data(monthly_pats)
     categories = sorted({t["category"] for t in txn_list if t["category"]})
     impulse    = impulse_summary(transactions, anomalies)
-    habit_list = [_ser_habit(h) for h in habits[:10]]
 
     return {
         "data":             data,
         "subs":             subs,
         "anomalies":        anom_list,
-        "anomalies_low":    anom_list_low,
         "hs":               hs,
         "chart_data":       chart_data,
         "categories":       categories,
         "impulse":          impulse,
         "transfer_info":    transfer_info,
         "payday":           payday,
-        "habits":           habit_list,
-        "habits_summary":   habits_sum,
         "balance_drift":    balance_drift,
         "mom":              mom,
         "budgets":          budgets,
@@ -269,20 +260,6 @@ def _ser_anom(a) -> dict:
         "severity":      a.severity,
         "context":       a.context.strip(),
         "confidence":    a.confidence,
-    }
-
-
-def _ser_habit(h) -> dict:
-    return {
-        "merchant":          h.merchant,
-        "category":          h.category,
-        "occurrences":       h.occurrences,
-        "avg_amount":        h.avg_amount,
-        "total_spent":       h.total_spent,
-        "avg_interval_days": h.avg_interval_days,
-        "last_seen":         h.last_seen.strftime("%-d %b"),
-        "habit_type":        h.habit_type,
-        "example_dates":     h.example_dates,
     }
 
 
